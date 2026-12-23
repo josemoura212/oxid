@@ -335,9 +335,10 @@ impl Connect {
         self.pending.set(true);
         self.trouble.set(None);
         spawn_local(async move {
+            // No list: one set through the API stays as it is.
             let request = DomainRequest {
                 host,
-                reserved_names: Vec::new(),
+                reserved_names: None,
             };
             let Some(answer) = account.ask(api::connect_domain(request)).await else {
                 return;

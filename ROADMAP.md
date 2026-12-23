@@ -1124,7 +1124,29 @@ aquele ConfigMap — não só para o que a introduziu. Ligar uma feature em um D
 e esquecer o Job que divide a mesma configuração é uma falha que nenhum teste local
 pega, porque local carrega um arquivo de configuração completo.
 
-## Pendência de CI — quem segura um deploy não revisado
+## CI: tempo de compilação ✅
+
+Medido no runner do GitHub, sem cache, antes e depois do mesmo PR (22/12/2026).
+
+| Etapa | Antes | Depois | O que mudou |
+|---|---|---|---|
+| Compilar os testes | 97 s | 65 s | sem cobertura, `debug = "line-tables-only"` |
+| Rodar os testes | 54 s | 8 s | Argon2 com `opt-level = 3` no perfil dev |
+| Última crate da API | 84 s | 49 s | `lto = "thin"` no lugar de `"fat"` |
+| Última crate do site | 74 s | 22 s | dependências em camada própria no `Dockerfile.web` |
+| Site baixado (gzip) | 405 KB | 245 KB | perfil `web`, com `opt-level = "z"` |
+
+**O teste mais lento era a senha.** O Argon2 é caro de propósito, e sem otimização custa várias
+vezes mais. Otimizar só essa dependência derrubou o tempo dos testes sem mexer em código.
+
+**Um check só no ruleset.** Cada job roda quando o PR mexe no que ele cobre, e um job pulado não
+informa o nome que o ruleset espera. O obrigatório é o `ci passed`, que lê o resultado dos outros
+e roda sempre, porque o GitHub conta check obrigatório pulado como aprovado.
+
+**Versão do compilador fixa.** Com `stable` flutuante, um lint novo do clippy quebra o CI no dia
+em que sai. Agora a versão vem do `rust-toolchain.toml` e sobe em commit próprio.
+
+## CI: quem segura um deploy não revisado ✅
 
 **O que foi tentado e revertido:** disparar o deploy em `pull_request` com `types: [closed]`,
 para que push direto na `main` (possível com o bypass de admin) não publicasse nada. Falha
@@ -1136,13 +1158,12 @@ tempo.
 ruleset, a única forma de a `main` andar é um PR mergeado, então o gatilho já descreve a
 realidade.
 
-**O que falta:** o gatilho nunca foi o lugar certo para barrar deploy não revisado — quem faz
-isso é o **environment**. O job de deploy já declara `environment: production`; com *required
-reviewers* configurado, ele fica pendente esperando aprovação humana, **inclusive num push de
-bypass**. É mais forte do que o gatilho conseguia ser.
+**O que fechou a pendência:** a exceção do admin no ruleset passou a valer só dentro de um PR,
+então push direto na `main` é recusado para todo mundo. E o environment `production` só aceita
+a branch `main`: um workflow editado em outra branch não alcança os secrets dele.
 
-- [ ] Configurar *required reviewers* no environment `production` (Settings → Environments)
-- [ ] Confirmar que um push de bypass fica pendente de aprovação em vez de publicar
+- [x] Push direto na `main` recusado, inclusive para admin
+- [x] Environment `production` restrito à `main`
 
 **Descartado:** `pull_request_target` roda no contexto base *com* secrets — fazer checkout do
 código do fork ali entrega as credenciais a quem abriu o PR. `workflow_run` resolveria, mas

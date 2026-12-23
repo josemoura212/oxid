@@ -2189,7 +2189,7 @@ mod tests {
     fn link(code: &str, clicks: &[u64]) -> OverviewLink {
         OverviewLink {
             code: code.to_owned(),
-            alias: None,
+            short_url: String::new(),
             total: clicks.iter().copied().sum(),
             clicks: clicks.to_vec(),
         }

@@ -422,6 +422,7 @@ pub async fn list_owned(
 #[derive(Debug)]
 pub struct OwnedId {
     pub code_id: i64,
+    pub host: Option<String>,
     pub alias: Option<String>,
 }
 
@@ -439,10 +440,11 @@ pub async fn list_owned_code_ids(
     sqlx::query_as!(
         OwnedId,
         r#"
-        SELECT id AS code_id, alias
-        FROM short_codes
-        WHERE owner_id = $1
-        ORDER BY created_at DESC, id DESC
+        SELECT sc.id AS "code_id!", d.host AS "host?", sc.alias
+        FROM short_codes sc
+        LEFT JOIN domains d ON d.id = sc.domain_id
+        WHERE sc.owner_id = $1
+        ORDER BY sc.created_at DESC, sc.id DESC
         LIMIT $2
         "#,
         owner_id,

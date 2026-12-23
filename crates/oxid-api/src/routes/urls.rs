@@ -132,19 +132,22 @@ pub(super) async fn list(
 
 fn owned_link(base_url: &str, row: repo::OwnedCode) -> Result<OwnedLink, AppError> {
     let code = shortcode(row.code_id)?;
-    let short_url = match (&row.host, &row.alias) {
-        (Some(host), Some(alias)) => named_url(host, alias),
-        _ => format!("{}/{code}", base_url.trim_end_matches('/')),
-    };
 
     Ok(OwnedLink {
+        short_url: short_url(base_url, &code, row.host.as_deref(), row.alias.as_deref()),
         code,
-        short_url,
         long_url: row.long_url,
         created_at: row.created_at.to_rfc3339(),
         alias: row.alias,
         url_changed_at: row.url_changed_at.map(|at| at.to_rfc3339()),
     })
+}
+
+fn short_url(base_url: &str, code: &str, host: Option<&str>, alias: Option<&str>) -> String {
+    match (host, alias) {
+        (Some(host), Some(alias)) => named_url(host, alias),
+        _ => format!("{}/{code}", base_url.trim_end_matches('/')),
+    }
 }
 
 /// Points one of the caller's named links at another URL.
@@ -391,7 +394,7 @@ pub(super) async fn overview(
 
     // Only the series are cut to what the chart carries: the totals above have to
     // count every link.
-    let links = overview_links(groups, &owned, &grid)?;
+    let links = overview_links(&state.base_url, groups, &owned, &grid)?;
 
     Ok(Json(OverviewStats {
         days: days_iso,
@@ -409,6 +412,7 @@ pub(super) async fn overview(
 
 /// The chart's lines, busiest first.
 fn overview_links(
+    base_url: &str,
     mut groups: Vec<SeriesGroup>,
     owned: &[repo::OwnedId],
     grid: &[i64],
@@ -418,12 +422,14 @@ fn overview_links(
     groups
         .into_iter()
         .map(|group| {
-            shortcode(group.code_id).map(|code| OverviewLink {
+            let code = shortcode(group.code_id)?;
+            let link = owned.iter().find(|link| link.code_id == group.code_id);
+            let host = link.and_then(|link| link.host.as_deref());
+            let alias = link.and_then(|link| link.alias.as_deref());
+
+            Ok(OverviewLink {
+                short_url: short_url(base_url, &code, host, alias),
                 code,
-                alias: owned
-                    .iter()
-                    .find(|link| link.code_id == group.code_id)
-                    .and_then(|link| link.alias.clone()),
                 total: group.total,
                 clicks: align_to_grid(grid, &group.series),
             })
@@ -478,7 +484,10 @@ fn day_grid(range: DateRange) -> Vec<i64> {
 mod tests {
     use sqlx::types::chrono::{TimeZone, Utc};
 
-    use super::{DAY_SECONDS, DateRange, TimePoint, align_to_grid, day_grid, iso_day, window};
+    use super::{
+        DAY_SECONDS, DateRange, SeriesGroup, TimePoint, align_to_grid, day_grid, iso_day,
+        overview_links, repo, window,
+    };
 
     fn at(y: i32, m: u32, d: u32, h: u32) -> sqlx::types::chrono::DateTime<Utc> {
         Utc.with_ymd_and_hms(y, m, d, h, 0, 0).unwrap()
@@ -518,6 +527,24 @@ mod tests {
         });
 
         assert_eq!(grid, vec![at(2026, 7, 30, 0).timestamp()]);
+    }
+
+    #[test]
+    fn a_named_link_keeps_its_domain_in_the_overview() {
+        let group = SeriesGroup {
+            code_id: 7,
+            total: 3,
+            series: Vec::new(),
+        };
+        let owned = [repo::OwnedId {
+            code_id: 7,
+            host: Some("go.example.com".to_owned()),
+            alias: Some("natal".to_owned()),
+        }];
+
+        let links = overview_links("https://oxid.uk/", vec![group], &owned, &[]).unwrap();
+
+        assert_eq!(links[0].short_url, "https://go.example.com/natal");
     }
 
     #[test]

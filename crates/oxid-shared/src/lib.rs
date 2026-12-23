@@ -248,9 +248,8 @@ pub struct OverviewStats {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OverviewLink {
     pub code: String,
-    /// The chosen name, for links on a custom domain.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub alias: Option<String>,
+    /// The whole address, since two domains of an account can hold the same name.
+    pub short_url: String,
     /// Clicks over the whole window — what the links are ranked by.
     pub total: u64,
     /// Clicks per day, the same length and order as [`OverviewStats::days`].

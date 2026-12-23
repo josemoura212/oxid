@@ -83,16 +83,17 @@ impl Registered {
             && self.ssl.as_ref().is_some_and(|ssl| ssl.status == "active")
     }
 
-    /// When it was registered, for a host that never pointed here or no longer does.
+    /// When it was registered, for a host that never pointed here.
     ///
-    /// The certificate has no say: a working domain is between two of them while one
-    /// is renewed.
+    /// One that did and stopped ("moved") is a customer whose DNS may be back in an hour.
+    /// The certificate has no say either: a working domain is between two of them while
+    /// one is renewed.
     fn abandoned_since(&self) -> Option<DateTime<Utc>> {
         let created = DateTime::parse_from_rfc3339(&self.created_at)
             .ok()?
             .to_utc();
 
-        (matches!(self.status.as_str(), "pending" | "moved")
+        (self.status == "pending"
             && Utc::now().signed_duration_since(created).num_days() >= SETUP_DAYS)
             .then_some(created)
     }
@@ -198,11 +199,10 @@ impl Edge {
             return Ok(());
         };
 
-        // One that used to work goes last: its DNS may be back in an hour.
         let (_, oldest) = candidates
             .into_iter()
-            .filter_map(|known| Some(((known.status == "moved", known.abandoned_since()?), known)))
-            .min_by_key(|(order, _)| *order)
+            .filter_map(|known| Some((known.abandoned_since()?, known)))
+            .min_by_key(|(since, _)| *since)
             .ok_or(refusal)?;
         tracing::info!(host = oldest.hostname, "abandoned domain gave its place");
 

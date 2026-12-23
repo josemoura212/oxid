@@ -791,10 +791,12 @@ async fn a_full_edge_gives_the_place_of_the_oldest_abandoned_domain(pool: PgPool
     hold(&cdn, "renewing.example.net", "active", days_ago(90));
     cdn.lock().unwrap().hosts[2].certificate = "pending_validation";
 
+    hold(&cdn, "moved.example.net", "moved", days_ago(60));
+
     let full = verify(&app, &owner, HOST).await;
     assert_eq!(full.status(), StatusCode::SERVICE_UNAVAILABLE);
 
-    hold(&cdn, "left.example.net", "moved", days_ago(60));
+    hold(&cdn, "later.example.net", "pending", days_ago(8));
     hold(&cdn, "never.example.net", "pending", days_ago(30));
     assert_eq!(verify(&app, &owner, HOST).await.status(), StatusCode::OK);
     assert_eq!(
@@ -803,7 +805,8 @@ async fn a_full_edge_gives_the_place_of_the_oldest_abandoned_domain(pool: PgPool
             "working.example.net",
             "new.example.net",
             "renewing.example.net",
-            "left.example.net",
+            "moved.example.net",
+            "later.example.net",
             HOST
         ]
     );

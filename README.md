@@ -238,8 +238,8 @@ the route are up to whoever runs the service.
 
 The service holds up to 100 domains, which is what the plan includes, and up to 5
 addresses of the same registered domain, counting every account. Past either limit, a new
-one takes the place of an address registered a week ago or more that does not point here:
-first those that never did. With none to replace, the check answers `409` for the limit per
+one takes the place of the oldest address registered a week ago or more that never pointed
+here. With none to replace, the check answers `409` for the limit per
 domain and `503` for the total. The owner of a replaced address keeps the proof, and another
 check registers it again when there is room.
 

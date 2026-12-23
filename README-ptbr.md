@@ -241,8 +241,7 @@ conta de quem hospeda o serviço.
 
 O serviço mantém até 100 domínios, que é o incluído no plano, e até 5 endereços do mesmo
 domínio registrado, somando todas as contas. Passou de um dos limites, o novo fica com a vaga
-de um endereço cadastrado há uma semana ou mais que não aponta para cá, a começar pelos que
-nunca apontaram. Sem nenhum para substituir, a conferência responde `409` no limite por domínio
+do endereço mais antigo, cadastrado há uma semana ou mais, que nunca apontou para cá. Sem nenhum para substituir, a conferência responde `409` no limite por domínio
 e `503` no total. O dono do endereço substituído mantém a prova, e outra conferência cadastra
 de novo quando houver vaga.
 

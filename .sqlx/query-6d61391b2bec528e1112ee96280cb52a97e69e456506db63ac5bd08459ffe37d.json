@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        DELETE FROM short_codes sc\n        USING domains d\n        WHERE sc.id = $1 AND sc.owner_id = $2 AND d.id = sc.domain_id\n        RETURNING d.host, sc.alias AS \"alias!\"\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "host",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "domains",
+            "name": "host"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "alias!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "short_codes",
+            "name": "alias"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "6d61391b2bec528e1112ee96280cb52a97e69e456506db63ac5bd08459ffe37d"
+}

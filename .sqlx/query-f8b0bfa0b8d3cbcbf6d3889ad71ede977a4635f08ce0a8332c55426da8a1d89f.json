@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        UPDATE users\n        SET password_hash = $2,\n            email_verified_at = COALESCE(email_verified_at, now())\n        WHERE id = $1\n        RETURNING id\n        ",
+  "query": "\n        SELECT id\n        FROM short_codes\n        WHERE url_id = $1 AND owner_id IS NOT DISTINCT FROM $2 AND domain_id IS NULL\n        ",
   "describe": {
     "columns": [
       {
@@ -9,7 +9,7 @@
         "type_info": "Int8",
         "origin": {
           "Table": {
-            "table": "users",
+            "table": "short_codes",
             "name": "id"
           }
         }
@@ -18,12 +18,12 @@
     "parameters": {
       "Left": [
         "Int8",
-        "Text"
+        "Int8"
       ]
     },
     "nullable": [
       false
     ]
   },
-  "hash": "01cd9267bca4ad3dde58211a4724a10648c7d273f0fbb93381fe9980972421bb"
+  "hash": "f8b0bfa0b8d3cbcbf6d3889ad71ede977a4635f08ce0a8332c55426da8a1d89f"
 }

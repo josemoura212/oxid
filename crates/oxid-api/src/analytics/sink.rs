@@ -6,12 +6,32 @@
 //! must be measurable with analytics contributing nothing, the way
 //! `Cache::disabled()` already works.
 
+use std::time::Duration;
+
 use clickhouse::{Client, Row};
 use serde::Deserialize;
 use sqlx::types::chrono::DateTime;
 
 use super::{Breakdown, ClickEvent, DateRange, SCHEMA, SeriesGroup, Slice, Summary, TimePoint};
 use crate::configuration::{AnalyticsBackend, AnalyticsSettings};
+
+/// The longest a schema attempt or a step of a batch write waits on the server.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long between schema attempts while the server is not answering.
+const SCHEMA_RETRY_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Ceilings on every dashboard query, sent as parameters of each HTTP request.
+/// The server has a 4Gi limit on a node with 2 cores shared with everything
+/// else. `readonly` is there because the server only cancels an abandoned HTTP
+/// query when it is a read-only one.
+const READ_SETTINGS: [(&str, &str); 5] = [
+    ("readonly", "2"),
+    ("max_execution_time", "5"),
+    ("max_memory_usage", "536870912"),
+    ("max_threads", "1"),
+    ("cancel_http_readonly_queries_on_client_close", "1"),
+];
 
 /// The totals row. Column order, not field names, has to match the SELECT — the
 /// driver reads rows positionally (`RowBinary`).
@@ -52,7 +72,11 @@ pub enum ClickSink {
     // Boxed so the enum is not sized by its heaviest variant: `Disabled` carries
     // nothing, and an unboxed `Client` would make every `ClickSink` — including
     // the disabled one — pay that width.
-    ClickHouse(Box<Client>),
+    ClickHouse {
+        writer: Box<Client>,
+        /// The writer plus `READ_SETTINGS`.
+        reader: Box<Client>,
+    },
 }
 
 // `clickhouse::Client` is not `Debug`, and `AppState` derives it.
@@ -60,7 +84,7 @@ impl std::fmt::Debug for ClickSink {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let variant = match self {
             Self::Disabled => "Disabled",
-            Self::ClickHouse(_) => "ClickHouse",
+            Self::ClickHouse { .. } => "ClickHouse",
         };
         f.debug_tuple("ClickSink").field(&variant).finish()
     }
@@ -73,26 +97,25 @@ impl ClickSink {
         Self::Disabled
     }
 
-    /// Whether a backend is actually connected. The hot path checks this before
-    /// building an event, so a disabled sink costs nothing beyond the branch —
-    /// and it distinguishes a configured-but-unreachable backend, which
-    /// [`connect`] quietly degraded, from one that is genuinely recording.
+    /// Whether a backend is configured, reachable or not. A disabled sink gets no
+    /// writer, so it costs the redirect nothing beyond a branch.
     pub const fn is_active(&self) -> bool {
-        matches!(self, Self::ClickHouse(_))
+        matches!(self, Self::ClickHouse { .. })
     }
 
-    /// Connects and ensures the table exists.
+    /// Builds the clients and ensures the table exists.
     ///
     /// Running the DDL on connect is deliberate: `CREATE TABLE IF NOT EXISTS` is
     /// idempotent, so the schema travels with the code instead of a separate
     /// migration step a fresh environment can forget.
     ///
-    /// A failure here **degrades to `Disabled`**, it does not fail the boot. This
-    /// is the opposite of the cache, on purpose: a cache that cannot connect
-    /// means every read is slow, a problem worth stopping for; analytics touches
-    /// no request path, so letting it take the whole API down — the redirect
-    /// included — would be a side-channel outranking the product. The warning is
-    /// loud enough to notice; the redirect keeps serving.
+    /// A server that does not answer **does not fail the boot**, and does not turn
+    /// analytics off either: the table is created in the background once it
+    /// does. This is the opposite of the cache, on purpose: a cache that cannot
+    /// connect means every read is slow, a problem worth stopping for; analytics
+    /// touches no redirect, so letting it take the whole API down would be a
+    /// side-channel outranking the product. Batches written meanwhile are
+    /// dropped.
     pub async fn connect(settings: &AnalyticsSettings) -> Self {
         match settings.backend {
             AnalyticsBackend::Off => Self::Disabled,
@@ -104,15 +127,20 @@ impl ClickSink {
                     .with_password(ch.password())
                     .with_database(&ch.database);
 
-                match client.query(SCHEMA).execute().await {
-                    Ok(()) => Self::ClickHouse(Box::new(client)),
-                    Err(err) => {
-                        tracing::warn!(
-                            %err,
-                            "analytics backend unreachable; continuing with analytics disabled"
-                        );
-                        Self::Disabled
-                    }
+                if let Err(err) = create_schema(&client).await {
+                    tracing::warn!(%err, "analytics backend unreachable; will keep trying");
+                    tokio::spawn(create_schema_when_reachable(client.clone()));
+                }
+
+                let reader = READ_SETTINGS
+                    .into_iter()
+                    .fold(client.clone(), |reader, (name, value)| {
+                        reader.with_setting(name, value)
+                    });
+
+                Self::ClickHouse {
+                    writer: Box::new(client),
+                    reader: Box::new(reader),
                 }
             }
         }
@@ -128,12 +156,20 @@ impl ClickSink {
     pub async fn record(&self, batch: &[ClickEvent]) -> Result<(), SinkError> {
         match self {
             Self::Disabled => Ok(()),
-            Self::ClickHouse(client) => {
+            Self::ClickHouse { writer, .. } => {
                 if batch.is_empty() {
                     return Ok(());
                 }
 
-                let mut insert = client.insert::<ClickEvent>("click_events").await?;
+                // `insert` first asks the server for the table's columns, and
+                // `with_timeouts` does not cover that request.
+                let mut insert = tokio::time::timeout(
+                    REQUEST_TIMEOUT,
+                    writer.insert::<ClickEvent>("click_events"),
+                )
+                .await
+                .map_err(|_| clickhouse::error::Error::TimedOut)??
+                .with_timeouts(Some(REQUEST_TIMEOUT), Some(REQUEST_TIMEOUT));
                 for event in batch {
                     insert.write(event).await?;
                 }
@@ -164,8 +200,8 @@ impl ClickSink {
             Self::Disabled => Ok(Summary::empty()),
             // `IN []` matches nothing, so the round trip is skipped rather than
             // spent learning that.
-            Self::ClickHouse(_) if code_ids.is_empty() => Ok(Summary::empty()),
-            Self::ClickHouse(client) => {
+            Self::ClickHouse { .. } if code_ids.is_empty() => Ok(Summary::empty()),
+            Self::ClickHouse { reader: client, .. } => {
                 let from = range.from.timestamp();
                 let to = range.to.timestamp();
 
@@ -238,8 +274,8 @@ impl ClickSink {
     ) -> Result<Breakdown, SinkError> {
         match self {
             Self::Disabled => Ok(Breakdown::default()),
-            Self::ClickHouse(_) if code_ids.is_empty() => Ok(Breakdown::default()),
-            Self::ClickHouse(client) => {
+            Self::ClickHouse { .. } if code_ids.is_empty() => Ok(Breakdown::default()),
+            Self::ClickHouse { reader: client, .. } => {
                 let from = range.from.timestamp();
                 let to = range.to.timestamp();
 
@@ -320,7 +356,9 @@ impl ClickSink {
         }
     }
 
-    /// Daily buckets for many codes at once, one query rather than one per link.
+    /// Daily buckets for the `limit` most clicked of `code_ids`, one query rather
+    /// than one per link. The cut happens in ClickHouse, so an account with
+    /// thousands of links does not stream all of their series back.
     ///
     /// The rows come back sorted by `(code_id, at)`, so folding them into groups
     /// is a single pass with no map. Each group's sparse series and its window
@@ -334,11 +372,12 @@ impl ClickSink {
         &self,
         code_ids: &[i64],
         range: DateRange,
+        limit: u8,
     ) -> Result<Vec<SeriesGroup>, SinkError> {
         match self {
             Self::Disabled => Ok(Vec::new()),
-            Self::ClickHouse(_) if code_ids.is_empty() => Ok(Vec::new()),
-            Self::ClickHouse(client) => {
+            Self::ClickHouse { .. } if code_ids.is_empty() => Ok(Vec::new()),
+            Self::ClickHouse { reader: client, .. } => {
                 let from = range.from.timestamp();
                 let to = range.to.timestamp();
 
@@ -346,12 +385,20 @@ impl ClickSink {
                     .query(
                         "SELECT code_id, toUnixTimestamp(toStartOfDay(created_at)) AS at, count() AS clicks \
                          FROM click_events \
-                         WHERE code_id IN ? \
+                         WHERE code_id IN ( \
+                             SELECT code_id FROM click_events \
+                             WHERE code_id IN ? AND created_at >= fromUnixTimestamp(?) \
+                               AND created_at < fromUnixTimestamp(?) \
+                             GROUP BY code_id ORDER BY count() DESC, code_id LIMIT ? \
+                           ) \
                            AND created_at >= fromUnixTimestamp(?) \
                            AND created_at <  fromUnixTimestamp(?) \
                          GROUP BY code_id, at ORDER BY code_id, at",
                     )
                     .bind(code_ids)
+                    .bind(from)
+                    .bind(to)
+                    .bind(limit)
                     .bind(from)
                     .bind(to)
                     .fetch_all::<GroupBucket>()
@@ -382,6 +429,24 @@ impl ClickSink {
 
                 Ok(groups)
             }
+        }
+    }
+}
+
+async fn create_schema(client: &Client) -> Result<(), SinkError> {
+    tokio::time::timeout(REQUEST_TIMEOUT, client.query(SCHEMA).execute())
+        .await
+        .map_err(|_| clickhouse::error::Error::TimedOut)??;
+    Ok(())
+}
+
+async fn create_schema_when_reachable(client: Client) {
+    loop {
+        tokio::time::sleep(SCHEMA_RETRY_INTERVAL).await;
+
+        if create_schema(&client).await.is_ok() {
+            tracing::info!("analytics backend reachable; schema ready");
+            return;
         }
     }
 }

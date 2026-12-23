@@ -49,14 +49,14 @@ Duas propriedades valem saber:
 | HTTP | [Axum](https://github.com/tokio-rs/axum) sobre Tokio |
 | Banco | PostgreSQL 18 via [sqlx](https://github.com/launchbadge/sqlx) (queries checadas em compile-time) |
 | Cache | Redis, cache-aside com `allkeys-lru`, mais cache negativo |
-| Rate limit | [`tower_governor`](https://github.com/benwis/tower-governor), só na escrita |
+| Rate limit | [`tower_governor`](https://github.com/benwis/tower-governor), onde a requisição custa caro, nunca no redirect |
 | Front | [Leptos](https://leptos.dev) CSR compilado para WebAssembly, servido por nginx |
 | Config | Camadas YAML via [`config`](https://github.com/rust-cli/config-rs) + [`secrecy`](https://github.com/iqlusioninc/crates) |
 | Produção | k3s em arm64, GitHub Actions, Traefik na frente |
 | Observabilidade | `tracing` + Prometheus *(etapa 7)* |
 | Teste de carga | k6 *(etapa 9)* |
 
-Leitura é ilimitada de propósito: o redirect é o caminho que o cache absorve e o
+O redirect é ilimitado de propósito: é o caminho que o cache absorve e o
 que as etapas 9-10 empurram a 11k req/s. Limitá-lo puniria exatamente o tráfego
 que o sistema existe para servir.
 
@@ -70,7 +70,7 @@ crates/
 configuration/    base.yaml → <ambiente>.yaml → variáveis APP_*
 migrations/       migrations do sqlx
 infra/            Dockerfiles, compose, nginx, manifests do k8s
-.github/          CI (todo push e PR) e deploy (só na main)
+.github/          CI (quando a PR fica pronta) e deploy (só na main)
 ```
 
 O `oxid-shared` é onde Rust full-stack se paga: os tipos de request e response
@@ -186,6 +186,83 @@ como `application/problem+json`:
 `title` é estável e serve para o cliente fazer match; `detail` descreve aquela
 ocorrência específica. Erros de banco nunca chegam ao cliente — nomes de tabela,
 coluna e constraint entregariam um mapa do schema.
+
+## Domínios próprios
+
+Uma conta pode usar um nome escolhido num domínio dela, como
+`https://go.example.com/lancamento`. O código gerado continua no domínio do
+serviço, e os dois não se misturam: domínio próprio não serve código gerado, e o
+domínio principal não serve nome.
+
+Os pedidos desses nomes precisam chegar a este serviço com o cabeçalho `Host`
+original. As chamadas abaixo aceitam um token de API, criado na tela da conta, ou
+o cookie de sessão.
+
+Cadastre o domínio (até 5 por conta). `reserved_names` é opcional e lista até 100
+caminhos que o site do próprio domínio já responde. Cadastrar o mesmo domínio de novo
+troca a lista, ou mantém a atual quando nenhuma é enviada:
+
+```bash
+curl -X POST http://127.0.0.1:3000/v1/domains \
+  -H "Authorization: Bearer $OXID_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"host":"go.example.com","reserved_names":["blog"]}'
+```
+
+```json
+{
+  "host": "go.example.com",
+  "reserved_names": ["blog"],
+  "txt_name": "_oxid.go.example.com",
+  "txt_value": "oxid-verify=<token>"
+}
+```
+
+Publique esse registro TXT no seu provedor de DNS e peça a conferência. Enquanto o
+registro não aparece, a resposta continua `200`, sem `verified_at`:
+
+```bash
+curl -X POST http://127.0.0.1:3000/v1/domains/go.example.com/verify \
+  -H "Authorization: Bearer $OXID_TOKEN"
+```
+
+O domínio segue o registro TXT. Se ele mudar de dono, a conferência do novo dono
+passa o domínio para a conta dele assim que o registro anterior some, e os nomes da
+conta anterior param de funcionar em até um minuto.
+
+Crie o link. O nome tem até 40 caracteres: letras minúsculas, dígitos e hifens
+entre eles. Envie `domain` como a API devolveu:
+
+```bash
+curl -X POST http://127.0.0.1:3000/v1/shorten \
+  -H "Authorization: Bearer $OXID_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"url":"https://exemplo.com/pagina","domain":"go.example.com","alias":"lancamento"}'
+```
+
+```json
+{
+  "code": "eDrBKMi",
+  "short_url": "https://go.example.com/lancamento",
+  "long_url": "https://exemplo.com/pagina"
+}
+```
+
+O `code` é o que `PATCH /v1/urls/{code}` (corpo `{"url":"..."}`),
+`DELETE /v1/urls/{code}` e `GET /v1/urls/{code}/stats` recebem. O nome redireciona
+com `302`, porque o destino pode mudar.
+
+| Chamada | Respostas |
+|---|---|
+| `POST /v1/domains` | `200`; `400` domínio ou nome reservado inválido, domínios demais; `401` |
+| `POST /v1/domains/{host}/verify` | `200`; `401`; `404`; `409` outra conta provou a posse e o registro dela continua publicado |
+| `DELETE /v1/domains/{host}` | `204`; `401`; `404`; `409` ainda há links |
+| `POST /v1/shorten` com nome | `200`, o mesmo link se repetido; `400` só um entre `domain` e `alias`, nome ou URL inválidos; `401`; `404` domínio de outra conta ou não verificado; `409` nome em uso ou reservado (`v1` e `health` sempre são) |
+| `PATCH /v1/urls/{code}` | `200`; `400`; `401`; `404` não é um link com nome seu |
+| `DELETE /v1/urls/{code}` | `204`; `401`; `404` não é um link com nome seu |
+| `GET https://<domínio>/<nome>` | `302`; `404`; `503` com `Retry-After` quando o banco está fora |
+
+Chamadas que escrevem também podem responder `429`.
 
 ## Observabilidade
 
@@ -305,7 +382,8 @@ Isso atualiza o `.sqlx/`, que é versionado para o CI compilar sem banco
 Todo push na `main` builda as duas imagens num **runner arm64 nativo**, roda as
 migrations como `Job` do Kubernetes e faz o rollout da API e depois do front
 **por digest** — nunca por `latest`, que não diz o que está rodando nem para onde
-voltar. O CI roda em todo pull request.
+voltar. Um push numa PR só confere a formatação: o CI completo roda uma vez,
+quando a PR sai do rascunho, e precisa passar antes do merge.
 
 Em `infra/k8s/` estão os manifests que dá para adaptar: namespace, Postgres,
 Redis, API, front, o `Job` de migração e o RBAC que o deploy usa. O que

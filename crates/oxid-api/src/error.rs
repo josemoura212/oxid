@@ -15,6 +15,11 @@ use thiserror::Error;
 /// writes to the table without going through the handler.
 const CHECK_VIOLATION: &str = "23514";
 
+/// Postgres `unique_violation` and `foreign_key_violation`. The routes that can
+/// cause one turn it into the conflict it means there.
+const UNIQUE_VIOLATION: &str = "23505";
+const FOREIGN_KEY_VIOLATION: &str = "23503";
+
 #[derive(Debug, Error)]
 pub enum AppError {
     #[error("{0}")]
@@ -52,6 +57,15 @@ pub enum AppError {
     #[error("this link is no longer valid")]
     InvalidToken,
 
+    #[error("this name already points somewhere else on this domain")]
+    AliasTaken,
+
+    #[error("another account proved this domain and its TXT record is still published")]
+    DomainTaken,
+
+    #[error("this domain still has links: remove them first")]
+    DomainInUse,
+
     #[error("{0}")]
     InvalidInput(&'static str),
 
@@ -61,6 +75,13 @@ pub enum AppError {
     /// saying so beats queueing until something times out.
     #[error("no capacity to process credentials right now")]
     Overloaded,
+
+    /// A store the answer depends on did not respond.
+    ///
+    /// Neither "signed out" nor "signed in" would be true, so the caller is told
+    /// to try again. Whoever returns this logs the cause.
+    #[error("a required store did not respond")]
+    Unavailable,
 
     #[error(transparent)]
     Database(#[from] sqlx::Error),
@@ -81,9 +102,14 @@ impl AppError {
             // 401 for both: no session and bad credentials are the same answer
             // to the client, and 403 would imply the caller is known.
             Self::Unauthorized | Self::InvalidCredentials => StatusCode::UNAUTHORIZED,
-            Self::EmailTaken => StatusCode::CONFLICT,
-            Self::Overloaded => StatusCode::SERVICE_UNAVAILABLE,
+            Self::EmailTaken | Self::AliasTaken | Self::DomainTaken | Self::DomainInUse => {
+                StatusCode::CONFLICT
+            }
+            Self::Overloaded | Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
             Self::Database(err) if is_check_violation(err) => StatusCode::BAD_REQUEST,
+            // 503, so a caller can tell "the link does not exist" from "nobody
+            // could look it up".
+            Self::Database(err) if is_unreachable(err) => StatusCode::SERVICE_UNAVAILABLE,
             Self::Database(_) | Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -107,11 +133,16 @@ impl AppError {
             Self::InvalidCredentials => "https://oxid.uk/problems/invalid-credentials",
             Self::EmailTaken => "https://oxid.uk/problems/email-taken",
             Self::InvalidToken => "https://oxid.uk/problems/invalid-token",
+            Self::AliasTaken => "https://oxid.uk/problems/alias-taken",
+            Self::DomainTaken => "https://oxid.uk/problems/domain-taken",
+            Self::DomainInUse => "https://oxid.uk/problems/domain-in-use",
             Self::Overloaded => "https://oxid.uk/problems/overloaded",
+            Self::Unavailable => "https://oxid.uk/problems/unavailable",
             Self::InvalidInput(_) => "https://oxid.uk/problems/invalid-input",
             Self::Database(err) if is_check_violation(err) => {
                 "https://oxid.uk/problems/url-too-long"
             }
+            Self::Database(err) if is_unreachable(err) => "https://oxid.uk/problems/unavailable",
             Self::Database(_) | Self::Internal(_) => "https://oxid.uk/problems/internal",
         }
     }
@@ -130,9 +161,14 @@ impl AppError {
             Self::InvalidCredentials => "Invalid credentials",
             Self::EmailTaken => "Email already registered",
             Self::InvalidToken => "Link no longer valid",
+            Self::AliasTaken => "Name already taken",
+            Self::DomainTaken => "Domain already connected",
+            Self::DomainInUse => "Domain in use",
             Self::Overloaded => "Temporarily overloaded",
+            Self::Unavailable => "Temporarily unavailable",
             Self::InvalidInput(_) => "Invalid input",
             Self::Database(err) if is_check_violation(err) => "URL too long",
+            Self::Database(err) if is_unreachable(err) => "Temporarily unavailable",
             Self::Database(_) | Self::Internal(_) => "Internal error",
         }
     }
@@ -154,10 +190,12 @@ impl AppError {
             Self::InvalidToken => {
                 "this link has expired or was already used — ask for a new one".to_owned()
             }
-            Self::Overloaded => "try again in a moment".to_owned(),
+            Self::Overloaded | Self::Unavailable => "try again in a moment".to_owned(),
             // Both spellings of the same failure quote `MAX_URL_LEN`, so the
             // number in the message cannot drift away from the number enforced.
-            Self::UrlTooLong => self.to_string(),
+            Self::UrlTooLong | Self::AliasTaken | Self::DomainTaken | Self::DomainInUse => {
+                self.to_string()
+            }
             Self::Database(err) if is_check_violation(err) => {
                 format!("url exceeds the maximum length of {MAX_URL_LEN} characters")
             }
@@ -166,10 +204,30 @@ impl AppError {
     }
 }
 
-fn is_check_violation(err: &sqlx::Error) -> bool {
+fn has_code(err: &sqlx::Error, expected: &str) -> bool {
     err.as_database_error()
         .and_then(sqlx::error::DatabaseError::code)
-        .is_some_and(|code| code == CHECK_VIOLATION)
+        .is_some_and(|code| code == expected)
+}
+
+fn is_check_violation(err: &sqlx::Error) -> bool {
+    has_code(err, CHECK_VIOLATION)
+}
+
+pub fn is_unique_violation(err: &sqlx::Error) -> bool {
+    has_code(err, UNIQUE_VIOLATION)
+}
+
+pub fn is_foreign_key_violation(err: &sqlx::Error) -> bool {
+    has_code(err, FOREIGN_KEY_VIOLATION)
+}
+
+/// Postgres never answered, as opposed to answering with an error.
+const fn is_unreachable(err: &sqlx::Error) -> bool {
+    matches!(
+        err,
+        sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed | sqlx::Error::Io(_)
+    )
 }
 
 impl IntoResponse for AppError {
@@ -178,7 +236,7 @@ impl IntoResponse for AppError {
 
         // Logged and returned messages are deliberately different: the log gets
         // the full error, the client gets the sanitized version.
-        if status == StatusCode::INTERNAL_SERVER_ERROR {
+        if matches!(self, Self::Database(_) | Self::Internal(_)) && status.is_server_error() {
             tracing::error!(error = ?self, "request failed");
         } else {
             tracing::debug!(error = %self, %status, "request rejected");
@@ -195,7 +253,7 @@ impl IntoResponse for AppError {
 
         // Turns "try again" from advice into something a client can act on
         // without guessing an interval — and without hammering while it waits.
-        if matches!(self, Self::Overloaded) {
+        if status == StatusCode::SERVICE_UNAVAILABLE {
             response
                 .headers_mut()
                 .insert(header::RETRY_AFTER, HeaderValue::from_static("2"));

@@ -47,14 +47,14 @@ Two properties are worth knowing:
 | HTTP | [Axum](https://github.com/tokio-rs/axum) on Tokio |
 | Database | PostgreSQL 18 via [sqlx](https://github.com/launchbadge/sqlx) (compile-time checked queries) |
 | Cache | Redis, cache-aside with `allkeys-lru`, plus a negative cache |
-| Rate limiting | [`tower_governor`](https://github.com/benwis/tower-governor) on writes only |
+| Rate limiting | [`tower_governor`](https://github.com/benwis/tower-governor) everywhere it costs something, never on the redirect |
 | Front end | [Leptos](https://leptos.dev) CSR compiled to WebAssembly, served by nginx |
 | Config | YAML layers via [`config`](https://github.com/rust-cli/config-rs) + [`secrecy`](https://github.com/iqlusioninc/crates) |
 | Production | k3s on arm64, GitHub Actions, Traefik in front |
 | Observability | `tracing` + Prometheus *(stage 7)* |
 | Load testing | k6 *(stage 9)* |
 
-Reads are deliberately unlimited: the redirect is the path the cache absorbs and
+The redirect is deliberately unlimited: it is the path the cache absorbs and
 the one stages 9–10 push to 11k req/s. Limiting it would punish exactly the
 traffic the system exists to serve.
 
@@ -68,7 +68,7 @@ crates/
 configuration/    base.yaml → <environment>.yaml → APP_* env vars
 migrations/       sqlx migrations
 infra/            Dockerfiles, compose, nginx, k8s manifests
-.github/          CI (every push and PR) and deploy (main only)
+.github/          CI (when a PR is ready) and deploy (main only)
 ```
 
 `oxid-shared` is where full-stack Rust pays off: request and response types live
@@ -183,6 +183,83 @@ Errors follow [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457), served as
 `title` is stable and safe for clients to match on; `detail` describes the single
 occurrence. Database errors never reach the client — table, column and constraint
 names would hand out a map of the schema.
+
+## Custom domains
+
+An account can put a chosen name on a domain it owns, such as
+`https://go.example.com/launch`. Generated codes stay on the service's own domain,
+and the two never mix: a custom domain does not serve generated codes, and the
+main domain does not serve names.
+
+The requests for those names have to reach this service with the original `Host`
+header. The calls below take an API token, created on the account screen, or the
+session cookie.
+
+Connect the domain (up to 5 per account). `reserved_names` is optional and lists
+up to 100 paths the domain's own site already answers. Connecting the same domain
+again replaces the list, or keeps it when none is sent:
+
+```bash
+curl -X POST http://127.0.0.1:3000/v1/domains \
+  -H "Authorization: Bearer $OXID_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"host":"go.example.com","reserved_names":["blog"]}'
+```
+
+```json
+{
+  "host": "go.example.com",
+  "reserved_names": ["blog"],
+  "txt_name": "_oxid.go.example.com",
+  "txt_value": "oxid-verify=<token>"
+}
+```
+
+Publish that TXT record at your DNS provider, then ask for the check. Until the
+record is visible the answer is still `200`, without `verified_at`:
+
+```bash
+curl -X POST http://127.0.0.1:3000/v1/domains/go.example.com/verify \
+  -H "Authorization: Bearer $OXID_TOKEN"
+```
+
+A domain follows its TXT record. If it changes hands, the new owner's check moves
+it to their account once the previous record is gone, and the names of the previous
+account stop working within a minute.
+
+Create a link. A name has up to 40 characters: lowercase letters, digits and
+hyphens between them. Send `domain` as the API returned it:
+
+```bash
+curl -X POST http://127.0.0.1:3000/v1/shorten \
+  -H "Authorization: Bearer $OXID_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"url":"https://example.com/page","domain":"go.example.com","alias":"launch"}'
+```
+
+```json
+{
+  "code": "eDrBKMi",
+  "short_url": "https://go.example.com/launch",
+  "long_url": "https://example.com/page"
+}
+```
+
+`code` is what `PATCH /v1/urls/{code}` (body `{"url":"..."}`),
+`DELETE /v1/urls/{code}` and `GET /v1/urls/{code}/stats` take. A name redirects
+with `302`, because its destination can change.
+
+| Call | Answers |
+|---|---|
+| `POST /v1/domains` | `200`; `400` invalid domain or reserved name, too many domains; `401` |
+| `POST /v1/domains/{host}/verify` | `200`; `401`; `404`; `409` another account proved it and its record is still published |
+| `DELETE /v1/domains/{host}` | `204`; `401`; `404`; `409` it still has links |
+| `POST /v1/shorten` with a name | `200`, same link if repeated; `400` only one of `domain` and `alias`, invalid name or URL; `401`; `404` domain not yours or not verified; `409` name taken or reserved (`v1` and `health` always are) |
+| `PATCH /v1/urls/{code}` | `200`; `400`; `401`; `404` not a named link of yours |
+| `DELETE /v1/urls/{code}` | `204`; `401`; `404` not a named link of yours |
+| `GET https://<domain>/<name>` | `302`; `404`; `503` with `Retry-After` when the database is out |
+
+Calls that write can also answer `429`.
 
 ## Observability
 
@@ -301,7 +378,8 @@ That refreshes `.sqlx/`, which is committed so CI builds without a database
 Every push to `main` builds both images on a **native arm64 runner**, runs the
 migrations as a Kubernetes `Job`, and rolls out API then front end **by digest**
 — never by `latest`, which cannot tell you what is running nor what to roll back
-to. CI itself runs on every pull request.
+to. A push to a pull request only checks the formatting: the full CI runs once,
+when the pull request leaves draft, and has to pass before the merge.
 
 `infra/k8s/` holds manifests you can adapt: namespace, Postgres, Redis, API,
 front end, the migration `Job` and the RBAC the deploy uses. What is deliberately

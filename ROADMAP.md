@@ -502,6 +502,13 @@ do `logout` comum, **não engole falha** — quem clica está reagindo a um comp
 dizer "saiu" quando a revogação falhou seria a pior mentira. Namespace configurável no
 store para os testes ficarem isolados no Redis compartilhado.
 
+**Quem encerra as sessões agora é o Postgres (2026-12-22).** Cada conta tem um
+`session_epoch`, e cada sessão carrega o número com que nasceu. "Sair de todos" e a troca
+de senha somam um, e sessão com número antigo deixa de valer na consulta seguinte. O Redis
+é cache e pode despejar o índice reverso a qualquer momento, então ele ficou só para limpar
+as chaves mais cedo. Links de redefinição seguem um segundo número, o `password_epoch`, que
+só a troca de senha move: sair de todos não pode matar o caminho de volta do dono da conta.
+
 **CORS/CSRF era proteção emergente; virou proteção testada (2026-07-29).** Não há token
 CSRF nem `CorsLayer`, e isso é a postura segura, não uma lacuna: sem CORS é mesma-origem
 apenas, e as rotas de mutação exigem `Json<T>`, que um `<form>` cross-site não produz. O
@@ -964,9 +971,9 @@ regras de segurança de cada um também são diferentes.
 - [x] `POST /v1/reset-password` valida o token, valida a nova senha (mesmas regras do
       signup), re-hasheia e grava. Também **confirma o endereço de passagem**: ler a mensagem
       enviada para ele é a mesma prova que o link de confirmação pede
-- [x] **Ao trocar a senha, revoga todas as sessões** — é exatamente o `revoke_all` do índice
-      reverso que a Etapa 11 já construiu. Quem redefine senha geralmente perdeu o controle
-      da conta; deixar as sessões antigas vivas anularia o reset
+- [x] **Ao trocar a senha, revoga todas as sessões** e os outros links de redefinição, pelos
+      dois números da conta descritos na Etapa 11. Quem redefine senha geralmente perdeu o
+      controle da conta; deixar as sessões antigas vivas anularia o reset
 - [x] Rate limit próprio no `forgot-password`: cada chamada é um envio de e-mail (custo e
       e-mail bombing) e o Argon2 do reset é caro. Compartilhado com o `resend-verification`,
       em `rate_limit.email_*` — são as duas únicas rotas cujo custo cai em quem não fez o
@@ -986,6 +993,49 @@ oráculo que a Etapa 15 fechou. A resposta é sempre a mesma; quem não recebe, 
 endereço, ou não tem conta — e o produto não diz qual.
 
 ---
+
+## Etapa 17 — Nome escolhido em domínio próprio
+
+Uma conta conecta um domínio, prova que é dela e cria links com o nome que quiser, como
+`https://go.exemplo.com/lancamento`. O código gerado continua só no domínio do serviço.
+
+- [x] Tabela `domains`; `short_codes` ganha `domain_id`, `alias` e `url_changed_at`, todas
+      nulas para código gerado
+- [x] Prova por registro TXT em `_oxid.{host}`, lido por DNS sobre HTTPS
+- [x] `POST /v1/shorten` aceita `domain` e `alias`; `PATCH` e `DELETE /v1/urls/{code}` só para
+      link com nome
+- [x] Cache próprio, `n1:{host}/{alias}`, com 60 s de validade
+- [x] Limites: 5 domínios por conta, 40 caracteres no nome, 100 nomes reservados por domínio
+- [ ] Borda para domínio de terceiros: certificado e rota por host. Até lá a API está pronta,
+      e só responde por domínio que já aponta para ela
+
+🎯 Provo um domínio, crio um nome, mudo o destino e o clique seguinte já vai para o novo.
+🎯 Um domínio que mudou de dono não atende mais os nomes da conta antiga.
+
+**O nome muda de destino, o código não.** A decisão 2 do projeto depende de código ser
+imutável: por isso o cache dele não expira nem invalida. Nome é o contrário, e misturar os
+dois no mesmo formato de chave faria um código herdar a validade de um nome, ou um nome
+nunca atualizar. São prefixos separados, e nome sempre responde 302.
+
+**O id continua sendo a identidade.** Link com nome também ocupa uma linha de `short_codes`
+e tem o código gerado a partir do id. Dados, edição e remoção usam esse código, então
+trocar o destino não perde a contagem de cliques. Como a contagem passa a somar dois
+destinos, `url_changed_at` guarda quando ele mudou.
+
+**Único entre os verificados.** Um `UNIQUE` comum em `host` deixaria qualquer conta reservar
+um domínio que não é dela e trancar o dono de fora. O índice é parcial: várias contas podem
+pedir o mesmo host, e só uma tem a prova.
+
+**O domínio segue o registro, não a data em que foi provado.** Domínio é vendido, vence e
+muda de dono. Quando outra conta prova o mesmo host, a mesma resposta de DNS diz se o
+registro da anterior ainda está lá. Sumiu: a posse passa, na mesma transação. Continua
+publicado: fica com quem estava, porque os dois controlam o DNS e desempatar não é papel do
+serviço.
+
+**Nome desconhecido custa uma consulta por índice, sem cache negativo.** A decisão 3 protege
+o banco de quem varre código aleatório. Aqui a troca é outra: nome criado agora tem de
+funcionar agora, inclusive na outra réplica. A consulta só acontece quando o host não é o
+do serviço, e o caminho dos códigos gerados continua igual.
 
 ## SonarQube no CI (removido)
 

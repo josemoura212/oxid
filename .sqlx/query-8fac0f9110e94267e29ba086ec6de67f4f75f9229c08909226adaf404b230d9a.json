@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT last_used_at = date_trunc('hour', now()) AS \"current!\" FROM api_tokens",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "current!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "8fac0f9110e94267e29ba086ec6de67f4f75f9229c08909226adaf404b230d9a"
+}

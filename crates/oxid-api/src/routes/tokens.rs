@@ -65,7 +65,15 @@ pub(super) async fn create(
 
     let minted =
         token::mint().map_err(|_| AppError::Internal("the system random source failed"))?;
-    let id = repo::create_token(&state.db_pool, session.user_id, name, &minted.hash).await?;
+    let id = repo::create_token(
+        &state.db_pool,
+        session.user_id,
+        session.epoch,
+        name,
+        &minted.hash,
+    )
+    .await?
+    .ok_or(AppError::Unauthorized)?;
 
     let created = repo::list_tokens(&state.db_pool, session.user_id)
         .await?

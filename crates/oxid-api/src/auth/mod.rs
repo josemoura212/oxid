@@ -25,6 +25,56 @@ pub(crate) fn random_hex<const N: usize>() -> Result<String, getrandom::Error> {
     Ok(hex::encode(bytes))
 }
 
+/// Who a stored credential was issued to, and under which epoch of the account.
+///
+/// A session carries `users.session_epoch` and a reset link `users.password_epoch`.
+/// The number moves when the credential has to end, so one carrying an older value
+/// is dead wherever it is still stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Holder {
+    pub user_id: i64,
+    pub epoch: i32,
+}
+
+impl Holder {
+    /// Epoch 0 is written as the bare id because the previous release parses the
+    /// whole value as an integer. It runs beside this one during a rollout and
+    /// again after a rollback, and must keep reading ordinary sessions.
+    fn encode(self) -> String {
+        if self.epoch == 0 {
+            self.user_id.to_string()
+        } else {
+            format!("{}:{}", self.user_id, self.epoch)
+        }
+    }
+
+    fn decode(stored: &str) -> Option<Self> {
+        let (user_id, epoch) = stored.split_once(':').unwrap_or((stored, "0"));
+
+        Some(Self {
+            user_id: user_id.parse().ok()?,
+            epoch: epoch.parse().ok()?,
+        })
+    }
+}
+
+/// Whether `current`, just read from the account, is still the epoch the credential
+/// was issued under.
+///
+/// A database failure is an error, never an answer: reading it as "no" signs
+/// people out, and reading it as "yes" revives revoked credentials.
+pub(crate) fn is_current(
+    holder: Holder,
+    current: Result<Option<i32>, sqlx::Error>,
+) -> Result<bool, AppError> {
+    current
+        .map(|epoch| epoch == Some(holder.epoch))
+        .map_err(|err| {
+            tracing::error!(%err, user_id = holder.user_id, "could not check a credential's epoch");
+            AppError::Unavailable
+        })
+}
+
 /// Cookie carrying the session id.
 pub const SESSION_COOKIE: &str = "oxid_session";
 
@@ -91,6 +141,8 @@ pub struct MaybeSession(pub Option<i64>);
 #[derive(Debug, Clone, Copy)]
 pub struct WebSession {
     pub user_id: i64,
+    /// For writes that must not outlive the session — see [`repo::create_token`].
+    pub epoch: i32,
 }
 
 /// Who is calling: the session cookie, or a bearer token.
@@ -100,21 +152,28 @@ pub struct WebSession {
 /// caller presenting both gets the cookie, which is the safer precedence: the
 /// cookie is the credential the person can see and revoke from the screen they
 /// are already looking at.
-async fn resolve(parts: &Parts, state: &Arc<AppState>) -> Option<i64> {
-    if let Some(user_id) = resolve_cookie(parts, state).await {
-        return Some(user_id);
+async fn resolve(parts: &Parts, state: &Arc<AppState>) -> Result<Option<i64>, AppError> {
+    if let Some(holder) = resolve_cookie(parts, state).await? {
+        return Ok(Some(holder.user_id));
     }
 
-    resolve_token(parts, state).await
+    Ok(resolve_token(parts, state).await)
 }
 
 /// The session cookie alone. Split out because [`WebSession`] needs exactly this
 /// and must not fall through to a token.
-async fn resolve_cookie(parts: &Parts, state: &Arc<AppState>) -> Option<i64> {
+async fn resolve_cookie(parts: &Parts, state: &Arc<AppState>) -> Result<Option<Holder>, AppError> {
     let jar = CookieJar::from_headers(&parts.headers);
-    let cookie = jar.get(SESSION_COOKIE)?;
+    let Some(cookie) = jar.get(SESSION_COOKIE) else {
+        return Ok(None);
+    };
+    let Some(holder) = state.sessions.find(cookie.value()).await else {
+        return Ok(None);
+    };
 
-    state.sessions.user_id(cookie.value()).await
+    let current = repo::session_epoch(&state.db_pool, holder.user_id).await;
+
+    Ok(is_current(holder, current)?.then_some(holder))
 }
 
 /// Resolves an `Authorization: Bearer` token to its owner.
@@ -145,7 +204,7 @@ impl FromRequestParts<Arc<AppState>> for Session {
         state: &Arc<AppState>,
     ) -> Result<Self, Self::Rejection> {
         resolve(parts, state)
-            .await
+            .await?
             .map(|user_id| Self { user_id })
             .ok_or(AppError::Unauthorized)
     }
@@ -159,19 +218,19 @@ impl FromRequestParts<Arc<AppState>> for WebSession {
         state: &Arc<AppState>,
     ) -> Result<Self, Self::Rejection> {
         resolve_cookie(parts, state)
-            .await
-            .map(|user_id| Self { user_id })
+            .await?
+            .map(|Holder { user_id, epoch }| Self { user_id, epoch })
             .ok_or(AppError::Unauthorized)
     }
 }
 
 impl FromRequestParts<Arc<AppState>> for MaybeSession {
-    type Rejection = std::convert::Infallible;
+    type Rejection = AppError;
 
     async fn from_request_parts(
         parts: &mut Parts,
         state: &Arc<AppState>,
     ) -> Result<Self, Self::Rejection> {
-        Ok(Self(resolve(parts, state).await))
+        resolve(parts, state).await.map(Self)
     }
 }

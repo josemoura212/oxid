@@ -346,7 +346,12 @@ async fn owned_code_ids_are_the_owners_newest_first(pool: PgPool) {
     repo::upsert_code(&pool, shared, Some(bruno)).await.unwrap();
     repo::upsert_code(&pool, shared, None).await.unwrap();
 
-    let ids = repo::list_owned_code_ids(&pool, ana, 50).await.unwrap();
+    let ids: Vec<i64> = repo::list_owned_code_ids(&pool, ana, 50)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|owned| owned.code_id)
+        .collect();
 
     // Only ana's three, and newest first — the reverse of insertion order.
     let mut expected = ana_codes.clone();
@@ -355,5 +360,6 @@ async fn owned_code_ids_are_the_owners_newest_first(pool: PgPool) {
 
     // The limit caps the list to the newest.
     let capped = repo::list_owned_code_ids(&pool, ana, 2).await.unwrap();
+    let capped: Vec<i64> = capped.into_iter().map(|owned| owned.code_id).collect();
     assert_eq!(capped.as_slice(), &expected[..2]);
 }

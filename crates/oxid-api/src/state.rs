@@ -1,3 +1,5 @@
+use std::num::NonZeroUsize;
+
 use anyhow::Context;
 use sqlx::{PgPool, postgres::PgPoolOptions};
 
@@ -10,7 +12,9 @@ use crate::{
     },
     cache::{self, Cache},
     configuration::Settings,
+    dns::Dns,
     email::Mailer,
+    http,
 };
 
 #[derive(Debug, Clone)]
@@ -27,6 +31,8 @@ pub struct AppState {
     /// Where the links in those messages point — the front end, which is not
     /// necessarily where the API lives.
     pub site_url: String,
+    /// Reads the TXT record that proves an account controls a custom domain.
+    pub dns: Dns,
     /// Whether an unconfirmed address may sign in. See
     /// [`crate::configuration::EmailSettings::require_confirmation`] for what
     /// turning it off costs.
@@ -38,6 +44,8 @@ pub struct AppState {
     /// worker holds its own clone for writing; this one only ever reads.
     pub clicks: ClickSink,
     pub base_url: String,
+    /// See [`crate::configuration::ApplicationSettings::proxy_hops`].
+    pub proxy_hops: NonZeroUsize,
     /// Runs Argon2 off the runtime and under a concurrency cap. Holds the decoy,
     /// so the unknown-e-mail path costs the same as the known one — and takes a
     /// slot like any other, or it would be a way around the cap.
@@ -91,9 +99,9 @@ impl AppState {
             decoy,
         );
 
-        // Off by default. When a backend is selected it connects and creates the
-        // table, and degrades to disabled if it cannot — analytics never fails
-        // the boot, because it is on no request path. See [`ClickSink::connect`].
+        // Off by default. When a backend is selected it creates the table, now or
+        // once the server answers — analytics never fails the boot, because the
+        // redirect does not depend on it. See [`ClickSink::connect`].
         let clicks = ClickSink::connect(&settings.analytics).await;
         // The worker takes its own clone to write with; `clicks` stays for the
         // dashboard to read. `spawn` returns a no-op sender when the sink is off.
@@ -112,10 +120,12 @@ impl AppState {
             tokens,
             mailer,
             site_url: settings.email.site_url.clone(),
+            dns: Dns::Https(http::client()),
             require_confirmation: settings.email.require_confirmation,
             clicks_tx,
             clicks,
             base_url,
+            proxy_hops: settings.application.proxy_hops,
             hasher,
             secure_cookies,
             session_ttl_seconds,

@@ -3,11 +3,41 @@
 //! not accumulate.
 #![allow(clippy::unwrap_used)]
 
-use oxid::{
-    analytics::{ClickEvent, ClickSink, DateRange, Summary},
-    configuration::{AnalyticsBackend, AnalyticsSettings, ClickHouseSettings},
+use std::{num::NonZeroUsize, sync::Arc, time::Duration};
+
+use axum::{
+    body::Body,
+    http::{Request, StatusCode, header},
 };
-use sqlx::types::chrono::{DateTime, Utc};
+use http_body_util::BodyExt;
+use oxid::{
+    analytics::{ClickEvent, ClickSink, ClickTx, DateRange, Summary},
+    auth::{
+        onetime::OneTimeTokens,
+        password::{Decoy, Hasher},
+        session::SessionStore,
+        token,
+    },
+    cache::Cache,
+    codec,
+    configuration::{AnalyticsBackend, AnalyticsSettings, ClickHouseSettings, RateLimitSettings},
+    dns::Dns,
+    email::Mailer,
+    repo, routes,
+    state::AppState,
+};
+use oxid_shared::OverviewStats;
+use sqlx::{
+    PgPool,
+    types::chrono::{DateTime, Utc},
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    net::TcpListener,
+    sync::mpsc,
+    time::timeout,
+};
+use tower::ServiceExt;
 
 const DEFAULT_HTTP: &str = "127.0.0.1:8123";
 
@@ -28,17 +58,142 @@ fn settings() -> AnalyticsSettings {
     }
 }
 
-/// Connects for real. `connect` degrades to `Disabled` when ClickHouse is
-/// unreachable rather than erroring, so this asserts the sink is actually active
-/// — otherwise a missing ClickHouse would turn these tests into silent no-ops
-/// that pass against zero rows.
+/// Connects for real. `connect` hands back a sink even when ClickHouse is
+/// unreachable, so this reads once: without the compose service on 8123, or with
+/// a setting the server refuses, the failure is here rather than further down.
 async fn sink() -> ClickSink {
     let sink = ClickSink::connect(&settings()).await;
-    assert!(
-        sink.is_active(),
-        "ClickHouse is not reachable; these tests need the compose service on 8123"
-    );
+    sink.summary(&[0], window()).await.unwrap();
     sink
+}
+
+fn settings_at(port: u16) -> AnalyticsSettings {
+    let mut settings = settings();
+    "127.0.0.1".clone_into(&mut settings.clickhouse.host);
+    settings.clickhouse.port = port;
+    settings
+}
+
+/// Stands in for ClickHouse over HTTP: answers the first request with
+/// `first_status` and the rest with 200, and hands back each request line and
+/// body.
+async fn fake_server(first_status: u16) -> (u16, mpsc::UnboundedReceiver<(String, String)>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = mpsc::unbounded_channel();
+
+    tokio::spawn(async move {
+        let mut status = first_status;
+
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).await.unwrap();
+
+            let mut length = 0;
+            loop {
+                let mut header = String::new();
+                reader.read_line(&mut header).await.unwrap();
+                if header.trim().is_empty() {
+                    break;
+                }
+                if let Some((name, value)) = header.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).await.unwrap();
+
+            let response =
+                format!("HTTP/1.1 {status} X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+            reader
+                .into_inner()
+                .write_all(response.as_bytes())
+                .await
+                .unwrap();
+            status = 200;
+
+            let body = String::from_utf8_lossy(&body).into_owned();
+            if tx.send((request_line, body)).is_err() {
+                break;
+            }
+        }
+    });
+
+    (port, rx)
+}
+
+async fn next_request(
+    requests: &mut mpsc::UnboundedReceiver<(String, String)>,
+) -> (String, String) {
+    timeout(Duration::from_secs(30), requests.recv())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_server_that_fails_at_boot_still_gets_the_schema() {
+    let (port, mut requests) = fake_server(500).await;
+
+    let sink = ClickSink::connect(&settings_at(port)).await;
+
+    assert!(sink.is_active(), "analytics was switched off for good");
+    for _ in 0..2 {
+        let (_, body) = next_request(&mut requests).await;
+        assert!(body.contains("CREATE TABLE IF NOT EXISTS click_events"));
+    }
+}
+
+/// A listener that never accepts: the kernel completes the handshake and nothing
+/// ever answers.
+#[tokio::test]
+async fn a_mute_server_holds_neither_the_boot_nor_the_writer() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    let sink = timeout(
+        Duration::from_secs(30),
+        ClickSink::connect(&settings_at(port)),
+    )
+    .await
+    .expect("the boot waited on a mute server");
+
+    let written = timeout(
+        Duration::from_secs(30),
+        sink.record(&[event(code_id(20), days_ago(1, 10), 1)]),
+    )
+    .await
+    .expect("the write never gave up");
+
+    assert!(written.is_err());
+}
+
+#[tokio::test]
+async fn every_read_carries_its_ceilings() {
+    let (port, mut requests) = fake_server(200).await;
+    let sink = ClickSink::connect(&settings_at(port)).await;
+    next_request(&mut requests).await;
+
+    // The fake answers with no rows, so only what was asked matters.
+    let _ = sink.summary(&[1], window()).await;
+    let (request_line, _) = next_request(&mut requests).await;
+
+    for setting in [
+        "readonly=2",
+        "max_execution_time=5",
+        "max_memory_usage=536870912",
+        "max_threads=1",
+        "cancel_http_readonly_queries_on_client_close=1",
+    ] {
+        assert!(
+            request_line.contains(setting),
+            "{setting} is missing from {request_line}"
+        );
+    }
 }
 
 /// A timestamp `days` before now, at a fixed hour.
@@ -130,8 +285,8 @@ fn event(code_id: i64, when: DateTime<Utc>, visitor: u64) -> ClickEvent {
 /// This replaces the fixed sleeps this file used to carry. ClickHouse
 /// acknowledges an insert before the rows are necessarily queryable, so the tests
 /// guessed an interval and hoped — 500 ms, chosen because it worked on a laptop.
-/// Under CI, where coverage instrumentation slows everything down, the guess was
-/// wrong often enough to fail the build on code it was not testing.
+/// On a slower machine the guess was wrong often enough to fail the build on code
+/// it was not testing.
 ///
 /// Polling moves the determinism from the timing to the outcome: a fast machine
 /// returns on the first read, a slow one takes a few more, and only a genuine
@@ -148,7 +303,7 @@ async fn await_clicks(sink: &ClickSink, code_id: i64, range: DateRange, expected
     // because the arithmetic lint is denied in tests too, and `Instant` addition
     // can overflow in principle.
     let started = std::time::Instant::now();
-    let budget = std::time::Duration::from_secs(20);
+    let budget = Duration::from_secs(20);
 
     loop {
         let summary = sink.summary(&[code_id], range).await.unwrap();
@@ -157,7 +312,7 @@ async fn await_clicks(sink: &ClickSink, code_id: i64, range: DateRange, expected
             return summary;
         }
 
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
@@ -223,7 +378,7 @@ async fn overview_groups_every_codes_clicks_in_one_pass() {
     // both — and the overview reads the same rows the summary just saw.
     await_clicks(&sink, code_a, range, 2).await;
 
-    let groups = sink.overview(&[code_a, code_b], range).await.unwrap();
+    let groups = sink.overview(&[code_a, code_b], range, 8).await.unwrap();
 
     assert_eq!(groups.len(), 2, "one group per code");
 
@@ -289,7 +444,7 @@ async fn overview_of_no_codes_is_empty() {
     let sink = sink().await;
 
     let range = window();
-    let groups = sink.overview(&[], range).await.unwrap();
+    let groups = sink.overview(&[], range, 8).await.unwrap();
 
     assert!(groups.is_empty(), "{groups:?}");
 }
@@ -472,4 +627,138 @@ async fn a_disabled_sink_returns_an_empty_breakdown() {
 
     assert_eq!(breakdown.bots, 0);
     assert!(breakdown.countries.is_empty(), "{breakdown:?}");
+}
+
+// --- the overview's cuts ---
+
+/// Ids far enough apart between processes for a test that needs many at once.
+fn spread_id(n: i64) -> i64 {
+    8_000_000_000_i64
+        .saturating_add(i64::from(std::process::id()).saturating_mul(100))
+        .saturating_add(n)
+}
+
+/// The chart draws a handful of lines, so only that many series leave
+/// ClickHouse, the busiest ones, each of them whole.
+#[tokio::test]
+async fn overview_returns_only_the_busiest_codes() {
+    let sink = sink().await;
+    let (quiet, middle, busy) = (spread_id(60), spread_id(61), spread_id(62));
+
+    sink.record(&[
+        event(quiet, days_ago(7, 9), 1),
+        event(middle, days_ago(7, 9), 2),
+        event(middle, days_ago(7, 10), 3),
+        event(busy, days_ago(7, 9), 4),
+        event(busy, days_ago(6, 9), 5),
+        event(busy, days_ago(6, 10), 6),
+    ])
+    .await
+    .unwrap();
+
+    let range = window();
+    await_clicks(&sink, busy, range, 3).await;
+
+    let groups = sink
+        .overview(&[quiet, middle, busy], range, 2)
+        .await
+        .unwrap();
+
+    let found: Vec<(i64, u64)> = groups.iter().map(|g| (g.code_id, g.total)).collect();
+    assert_eq!(found, vec![(middle, 2), (busy, 3)]);
+}
+
+/// The router with a real ClickHouse behind it. A token is the credential, so no
+/// Redis is involved.
+fn app(pool: PgPool, clicks: ClickSink) -> axum::Router {
+    let state = Arc::new(AppState {
+        db_pool: pool,
+        cache: Cache::disabled(),
+        sessions: SessionStore::disabled(),
+        tokens: OneTimeTokens::disabled(),
+        mailer: Mailer::disabled(),
+        site_url: "https://oxid.test".to_owned(),
+        dns: Dns::Fixed(Vec::new()),
+        require_confirmation: true,
+        base_url: "https://oxid.test".to_owned(),
+        proxy_hops: NonZeroUsize::MIN,
+        clicks,
+        clicks_tx: ClickTx::disabled(),
+        hasher: Hasher::new(1, Duration::from_secs(5), Decoy::generate().unwrap()),
+        secure_cookies: true,
+        session_ttl_seconds: 3600,
+    });
+
+    routes::router(
+        state,
+        RateLimitSettings {
+            shorten_per_second: 1_000,
+            shorten_burst: 10_000,
+            login_per_second: 1_000,
+            login_burst: 10_000,
+            email_per_second: 1_000,
+            email_burst: 10_000,
+            hash_concurrency: 1,
+            hash_wait_ms: 5_000,
+        },
+    )
+    .unwrap()
+}
+
+/// The totals describe the whole account, not just its newest fifty links.
+#[sqlx::test(migrations = "../../migrations")]
+async fn the_overview_counts_a_link_older_than_the_newest_fifty(pool: PgPool) {
+    let owner = repo::create_user(&pool, "ana@example.com", "not-a-real-hash")
+        .await
+        .unwrap()
+        .unwrap();
+    let minted = token::mint().unwrap();
+    repo::create_token(&pool, owner, 0, "tests", &minted.hash)
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Inserted oldest first, with ids chosen here: ClickHouse outlives the test
+    // database, so ids from the sequence would meet earlier runs' clicks.
+    for n in 0..51 {
+        let url_id = repo::upsert_url(&pool, &format!("https://example.com/{n}"))
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO short_codes (id, url_id, owner_id) VALUES ($1, $2, $3)")
+            .bind(spread_id(n))
+            .bind(url_id)
+            .bind(owner)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    let sink = sink().await;
+    let oldest = spread_id(0);
+    sink.record(&[event(oldest, days_ago(3, 10), 1)])
+        .await
+        .unwrap();
+    await_clicks(&sink, oldest, window(), 1).await;
+
+    let response = app(pool, sink)
+        .oneshot(
+            Request::builder()
+                .uri("/v1/urls/overview")
+                .header(header::AUTHORIZATION, format!("Bearer {}", minted.secret))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let overview: OverviewStats = serde_json::from_slice(&bytes).unwrap();
+
+    assert_eq!(overview.total, 1);
+    assert_eq!(overview.links.len(), 1);
+    assert_eq!(
+        Some(overview.links[0].code.clone()),
+        codec::shortcode(u64::try_from(oldest).unwrap())
+    );
 }

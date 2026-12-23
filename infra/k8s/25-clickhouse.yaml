@@ -2,8 +2,8 @@
 # a stable identity and a volume that survives rescheduling, never two pods on
 # one data directory.
 #
-# It is off the redirect's hot path — the API degrades to a disabled sink if this
-# is unreachable and keeps serving — so a hiccup here never takes the product
+# It is off the redirect's hot path — the API drops clicks while this is
+# unreachable and keeps serving — so a hiccup here never takes the product
 # down. What it can do is fight the rest of the node for RAM, which is why the
 # ceiling below is explicit.
 apiVersion: v1

@@ -1,0 +1,79 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO domains (owner_id, host, verification_token, reserved_names)\n        VALUES ($1, $2, $3, COALESCE($4::text[], '{}'))\n        ON CONFLICT ON CONSTRAINT domains_owner_host_key\n            DO UPDATE SET reserved_names = COALESCE($4::text[], domains.reserved_names)\n        RETURNING id, host, verification_token, reserved_names, verified_at\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "domains",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "host",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "domains",
+            "name": "host"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "verification_token",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "domains",
+            "name": "verification_token"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "reserved_names",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "domains",
+            "name": "reserved_names"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "verified_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "domains",
+            "name": "verified_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "f3bb517ec2c07774c2ff0a673cd00c7aca6fbfb21c047f6a9516282a4f295964"
+}

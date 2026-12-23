@@ -21,6 +21,11 @@ use crate::{
 const IMPORT_BURST: u32 = 5;
 const IMPORT_REFILL_SECONDS: u64 = 60;
 
+/// Looking for a setup link asks the DNS provider, and a page with every domain pending
+/// asks once for each.
+const SETUP_BURST: u32 = 20;
+const SETUP_REFILL_SECONDS: u64 = 5;
+
 /// Every statistics read is a set of `ClickHouse` scans.
 const STATS_BURST: u32 = 30;
 const STATS_REFILL_SECONDS: u64 = 1;
@@ -72,6 +77,7 @@ pub fn router(state: Arc<AppState>, limits: RateLimitSettings) -> anyhow::Result
     let email_limit = limit(limits.email_per_second, limits.email_burst, "e-mail")?;
 
     let import_limit = limit(IMPORT_REFILL_SECONDS, IMPORT_BURST, "import")?;
+    let setup_limit = limit(SETUP_REFILL_SECONDS, SETUP_BURST, "domain setup")?;
     let stats_limit = limit(STATS_REFILL_SECONDS, STATS_BURST, "statistics")?;
 
     Ok(Router::new()
@@ -170,6 +176,10 @@ pub fn router(state: Arc<AppState>, limits: RateLimitSettings) -> anyhow::Result
         .route(
             "/v1/domains/{host}/verify",
             post(domains::verify).layer(expensive_limit.clone()),
+        )
+        .route(
+            "/v1/domains/{host}/setup",
+            get(domains::setup).layer(setup_limit),
         )
         .route("/v1/domains/{host}", delete(domains::disconnect))
         // Credentials for clients that are not a browser tab — the extension.

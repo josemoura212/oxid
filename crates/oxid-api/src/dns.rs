@@ -4,6 +4,8 @@ use serde::Deserialize;
 
 const RESOLVER: &str = "https://cloudflare-dns.com/dns-query";
 
+const TXT: u16 = 16;
+
 /// Where TXT records are read from.
 #[derive(Debug, Clone)]
 pub enum Dns {
@@ -21,6 +23,9 @@ struct Response {
 
 #[derive(Deserialize)]
 struct Record {
+    /// A name that is an alias answers with the CNAME too.
+    #[serde(rename = "type")]
+    kind: u16,
     /// TXT data arrives in its zone-file form, quotes included.
     data: String,
 }
@@ -41,6 +46,7 @@ impl Dns {
                 .await?
                 .answer
                 .into_iter()
+                .filter(|record| record.kind == TXT)
                 .map(|record| record.data)
                 .collect(),
         };

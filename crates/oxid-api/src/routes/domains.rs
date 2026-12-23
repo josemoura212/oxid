@@ -7,12 +7,15 @@ use axum::{
     extract::{Path, State, rejection::JsonRejection},
     http::StatusCode,
 };
-use oxid_shared::{DomainRequest, DomainSummary, MAX_DOMAINS, MAX_RESERVED_NAMES, is_valid_alias};
+use oxid_shared::{
+    DomainRequest, DomainSetup, DomainSummary, MAX_DOMAINS, MAX_RESERVED_NAMES, is_valid_alias,
+};
 use sqlx::types::chrono::{DateTime, Utc};
 use url::Host;
 
 use crate::{
     auth::{Session, random_hex},
+    domain_connect::zone_on_cloudflare,
     edge::EdgeError,
     error::{AppError, is_foreign_key_violation, is_unique_violation},
     repo::{self, Domain},
@@ -175,6 +178,38 @@ pub(super) async fn verify(
     repo::set_domain_live(&state.db_pool, domain.id, live).await?;
 
     Ok(Json(summary(&state, Domain { live, ..domain })))
+}
+
+/// The link that creates the domain's records at its DNS provider, where there is one.
+pub(super) async fn setup(
+    State(state): State<Arc<AppState>>,
+    session: Session,
+    Path(host): Path<String>,
+) -> Result<Json<DomainSetup>, AppError> {
+    let domain = repo::find_domain(&state.db_pool, session.user_id, &host)
+        .await?
+        .ok_or(AppError::NotFound)?;
+
+    // A failure only takes the shortcut away: the records can still be created by hand.
+    let url = setup_link(&state, &domain).await.unwrap_or_else(|err| {
+        tracing::warn!(%err, host = domain.host, "could not build the DNS setup link");
+        None
+    });
+
+    Ok(Json(DomainSetup { url }))
+}
+
+async fn setup_link(state: &AppState, domain: &Domain) -> anyhow::Result<Option<String>> {
+    let Some(connect) = &state.domain_connect else {
+        return Ok(None);
+    };
+    let Some(zone) = zone_on_cloudflare(&state.dns, &domain.host).await? else {
+        return Ok(None);
+    };
+
+    connect
+        .link(zone, &domain.host, &domain.verification_token)
+        .await
 }
 
 /// The domain, marked as verified when its record is published.

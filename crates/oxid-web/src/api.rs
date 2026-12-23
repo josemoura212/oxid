@@ -13,9 +13,9 @@ use gloo_net::http::{Request, Response};
 use leptos::logging;
 use oxid_shared::{
     AccountResponse, ApiTokenSummary, ClickStats, CreateTokenRequest, CreatedToken,
-    CredentialsRequest, DomainRequest, DomainSummary, EmailRequest, ImportRequest, ImportResponse,
-    LinkPage, OverviewStats, OwnedLink, ProblemDetails, ResetPasswordRequest, ShortenRequest,
-    ShortenResponse, SignupResponse, TokenRequest, UpdateLinkRequest,
+    CredentialsRequest, DomainRequest, DomainSetup, DomainSummary, EmailRequest, ImportRequest,
+    ImportResponse, LinkPage, OverviewStats, OwnedLink, ProblemDetails, ResetPasswordRequest,
+    ShortenRequest, ShortenResponse, SignupResponse, TokenRequest, UpdateLinkRequest,
 };
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -271,6 +271,11 @@ pub async fn connect_domain(request: DomainRequest) -> Result<DomainSummary, Fai
 /// with `verified_at` still absent.
 pub async fn verify_domain(host: &str) -> Result<DomainSummary, Failure> {
     post(&format!("/v1/domains/{host}/verify"), &()).await
+}
+
+/// The page at the DNS provider that creates the records of a domain, if it has one.
+pub async fn domain_setup(host: &str) -> Result<DomainSetup, Failure> {
+    get(&format!("/v1/domains/{host}/setup")).await
 }
 
 pub async fn remove_domain(host: &str) -> Result<(), Failure> {

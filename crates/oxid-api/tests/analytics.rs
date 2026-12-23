@@ -676,6 +676,7 @@ fn app(pool: PgPool, clicks: ClickSink) -> axum::Router {
         site_url: "https://oxid.test".to_owned(),
         dns: Dns::Fixed(Vec::new()),
         edge: None,
+        domain_connect: None,
         require_confirmation: true,
         base_url: "https://oxid.test".to_owned(),
         proxy_hops: NonZeroUsize::MIN,

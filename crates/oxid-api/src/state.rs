@@ -1,7 +1,8 @@
-use std::num::NonZeroUsize;
+use std::{num::NonZeroUsize, sync::Arc};
 
 use anyhow::Context;
 use sqlx::{PgPool, postgres::PgPoolOptions};
+use url::Url;
 
 use crate::{
     analytics::{self, ClickSink, ClickTx},
@@ -13,6 +14,7 @@ use crate::{
     cache::{self, Cache},
     configuration::Settings,
     dns::Dns,
+    domain_connect::{self, DomainConnect},
     edge::{self, Edge},
     email::Mailer,
     http,
@@ -36,6 +38,8 @@ pub struct AppState {
     pub dns: Dns,
     /// Opens a proved domain at the CDN. `None` where that is done by hand.
     pub edge: Option<Edge>,
+    /// Signs the links that create a domain's records at the DNS provider.
+    pub domain_connect: Option<Arc<DomainConnect>>,
     /// Whether an unconfirmed address may sign in. See
     /// [`crate::configuration::EmailSettings::require_confirmation`] for what
     /// turning it off costs.
@@ -98,7 +102,20 @@ impl AppState {
             .edge
             .as_ref()
             .map(|settings| Edge::new(edge::CLOUDFLARE, settings));
-        tracing::info!(managed = edge.is_some(), "custom domains configured");
+        let domain_connect = settings
+            .domain_connect
+            .as_ref()
+            .map(|connect| {
+                let base_url = Url::parse(&settings.application.base_url)?;
+                let provider = base_url.host_str().context("the base url has no host")?;
+                DomainConnect::new(domain_connect::CLOUDFLARE, provider, connect).map(Arc::new)
+            })
+            .transpose()?;
+        tracing::info!(
+            managed = edge.is_some(),
+            one_click = domain_connect.is_some(),
+            "custom domains configured"
+        );
 
         let decoy = Decoy::generate().context("failed to build the login decoy hash")?;
         let hasher = Hasher::new(
@@ -130,6 +147,7 @@ impl AppState {
             site_url: settings.email.site_url.clone(),
             dns: Dns::Https(http::client()),
             edge,
+            domain_connect,
             require_confirmation: settings.email.require_confirmation,
             clicks_tx,
             clicks,

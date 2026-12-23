@@ -236,6 +236,13 @@ the route are up to whoever runs the service.
 | `APP_EDGE__ZONE_ID` | the zone with Cloudflare for SaaS enabled |
 | `APP_EDGE__ORIGIN` | proxied host in that zone that reaches this service, such as `customers.example.com` |
 
+Accounts whose domain is on Cloudflare can skip creating records by hand:
+`GET /v1/domains/{host}/setup` answers with `url`, a signed
+[Domain Connect](https://www.domainconnect.org) link where Cloudflare creates both once the
+owner approves. It takes the two `APP_DOMAIN_CONNECT__*` variables and a template accepted by
+Cloudflare, both explained in [`infra/domain-connect`](infra/domain-connect/README.md).
+Without them, for other providers and for a domain without a subdomain, `url` is absent.
+
 The service holds up to 100 domains, which is what the plan includes, and up to 5
 addresses of the same registered domain, counting every account. Past either limit, a new
 one takes the place of the oldest address registered a week ago or more that never pointed

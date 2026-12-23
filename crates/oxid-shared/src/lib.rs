@@ -167,6 +167,15 @@ pub struct DomainSummary {
     pub txt_value: String,
 }
 
+/// The shortcut around creating a domain's DNS records by hand.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DomainSetup {
+    /// Page at the DNS provider where the owner approves the records. Absent when the
+    /// provider of this domain has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
 /// One page of an owner's links.
 ///
 /// `next_cursor` is `None` when the last page has been reached. Clients should

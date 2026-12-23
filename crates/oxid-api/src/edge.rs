@@ -101,7 +101,7 @@ impl Registered {
 
 /// The part of a host somebody had to register: `example.com.br` for
 /// `go.example.com.br`.
-fn site(host: &str) -> &str {
+pub fn site(host: &str) -> &str {
     psl::domain_str(host).unwrap_or(host)
 }
 

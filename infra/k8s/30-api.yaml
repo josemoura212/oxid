@@ -69,6 +69,15 @@ spec:
               valueFrom:
                 secretKeyRef: { name: oxid-edge, key: origin, optional: true }
 
+            # Optional, both or neither. Without them accounts create their DNS
+            # records by hand. infra/domain-connect/README.md says how to make them.
+            - name: APP_DOMAIN_CONNECT__PRIVATE_KEY
+              valueFrom:
+                secretKeyRef: { name: oxid-domain-connect, key: private-key, optional: true }
+            - name: APP_DOMAIN_CONNECT__KEY_HOST
+              valueFrom:
+                secretKeyRef: { name: oxid-domain-connect, key: key-host, optional: true }
+
           ports:
             - containerPort: 3000
               name: http

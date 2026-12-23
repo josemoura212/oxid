@@ -575,20 +575,17 @@ range 7/14/21/28d). Ambas saem do mesmo `summary()` — a única diferença é o
       — **descartado** pela decisão do topo desta etapa, que escolheu ClickHouse direto.
       Ficou `off | clickhouse`. O interruptor que importava era o `off`, para a analytics
       não contaminar a medição das Etapas 9-10, e esse existe
-- [ ] Captura: ts, url_id, país (`CF-IPCountry`), browser/OS/dispositivo do user-agent,
-      host do referer, idioma, flag de bot. **As colunas existem no schema desde a Fatia 1
-      e gravam string vazia** — a tabela já está particionada, então preenchê-las depois não
-      exige `ALTER`. É o que falta desta etapa, junto do item abaixo que depende dele
+- [x] Captura: ts, url_id, país (`CF-IPCountry`), browser/OS/dispositivo do user-agent,
+      host do referer, idioma, flag de bot. As colunas nasceram no schema da Fatia 1 e
+      gravavam string vazia; `analytics/enrich.rs` passou a preenchê-las sem `ALTER`
 - [x] Visitante único sem cookie: `hash(ip + user-agent + salt do dia)` — o salt diário
       é o que impede reidentificar alguém entre dias. **Só passou a funcionar em
       2026-07-31**: implementado desde o início, mas em produção contava ~1 visitante por
       clique, porque o Traefik descartava o `X-Forwarded-For` da Cloudflare. Ver a pendência
       de rate limit abaixo — era o mesmo header, e um ajuste resolveu os dois
-- [ ] Dashboard: ~~cliques totais e únicos~~, ~~série temporal~~, top países, top
-      referrers, dispositivos. **Metade pronta**: as duas telas (geral, com uma linha por
-      código, e individual com janelas de 7/14/21/28d) mostram total, únicos e a série
-      diária densa, com valor exato no hover. As três listas de topo dependem do
-      enriquecimento acima
+- [x] Dashboard: cliques totais e únicos, série temporal, top países, top referrers,
+      dispositivos. Duas telas, a geral com uma série por link e a individual, com janelas
+      de 7/14/21/28d e o valor exato de cada dia no ponteiro e nas setas do teclado
 
 🎯 Um clique aparece no dashboard sem que o p95 do redirect se mova.
    **Verificada nas duas metades.** O clique aparece — comprovado em produção em
@@ -1036,6 +1033,25 @@ serviço.
 o banco de quem varre código aleatório. Aqui a troca é outra: nome criado agora tem de
 funcionar agora, inclusive na outra réplica. A consulta só acontece quando o host não é o
 do serviço, e o caminho dos códigos gerados continua igual.
+
+## Etapa 18 — Redesenho do site
+
+O formulário que encurta fica parado à esquerda. À direita entra uma tela por vez: os links,
+os cliques de um link ou de todos, os domínios e os tokens de API.
+
+- [x] Telas novas: domínios, tokens de API, trocar o destino e remover um link com nome
+- [x] Dois temas, conforme o sistema, com contraste mínimo de 4,5 para 1 no texto
+- [x] Um arquivo por tela e um por área de estilo
+- [x] Resultado numa barra só, com o botão de copiar dentro
+- [x] Extensão na mesma paleta, com os erros em português
+- [x] Aba parada acompanha quem entrou ou saiu em outra aba, e uma não apaga os links da outra
+- [ ] Fonte do desenho (Schibsted Grotesk). Até lá vale a do sistema
+
+🎯 Encurtar, criar conta, ligar um domínio e criar um nome em 320 px de largura, sem rolagem
+   lateral.
+
+**Uma tela por vez, sem rota.** O nginx só serve `index.html` na raiz, porque `/{code}` é o
+produto. As telas trocam dentro da página, e recarregar volta para a lista de links.
 
 ## SonarQube no CI (removido)
 

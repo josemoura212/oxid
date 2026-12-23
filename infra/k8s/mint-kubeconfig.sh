@@ -13,14 +13,8 @@ NAMESPACE=oxid
 ACCOUNT=deployer
 SECRET=deployer-token
 
-# The public endpoint, not the one in your local kubeconfig — that may point at a
-# LAN address the GitHub runner cannot reach.
-#
-# No default on purpose: the API server address does not belong in a public
-# repository. It is the front door of the cluster, and naming it here would save
-# reconnaissance work for anyone looking.
-: "${K3S_SERVER:?set K3S_SERVER to the cluster API endpoint, e.g. https://k3s.example.com:6443}"
-SERVER="$K3S_SERVER"
+# The workflow's end of the tunnel that mint-deploy-key.sh sets up.
+SERVER=https://127.0.0.1:6443
 
 token=$(kubectl -n "$NAMESPACE" get secret "$SECRET" -o jsonpath='{.data.token}' | base64 -d)
 ca=$(kubectl -n "$NAMESPACE" get secret "$SECRET" -o jsonpath='{.data.ca\.crt}')

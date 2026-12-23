@@ -8,12 +8,18 @@ name: Deploy
 # missing KUBECONFIG. A push event runs in the base repository and always has
 # them.
 #
-# What keeps an admin-bypass push from shipping unreviewed is not the trigger,
-# it is the `production` environment on the deploy job below: with required
-# reviewers configured, the job waits for a human either way.
+# A direct push to main is refused for everyone, admins included, and the
+# `production` environment on the deploy job below answers only to main.
 on:
   push:
     branches: [main]
+    # Nothing here reaches an image or a manifest, and a deploy is two release
+    # builds, a migration Job and a rollout.
+    paths-ignore:
+      - "**.md"
+      - "extension/**"
+      - ".github/workflows/ci.yml"
+      - ".github/dependabot.yml"
   workflow_dispatch:
 
 env:
@@ -116,6 +122,29 @@ jobs:
 
       - uses: azure/setup-kubectl@bda439f5f36b99b262ebdcd3613869bddb064c8e # v5.2.0
 
+      # The cluster API is not published: it answers on the node's loopback, and
+      # this forward is the way in. On the node the key opens this one
+      # destination and has no shell. Minted by infra/k8s/mint-deploy-key.sh.
+      - name: Open a tunnel to the cluster API
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+          SSH_TARGET: ${{ secrets.DEPLOY_SSH_TARGET }}
+        run: |
+          umask 077
+          mkdir -p "$HOME/.ssh"
+          printf '%s\n' "$SSH_KEY" > "$HOME/.ssh/deploy"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          ssh -fN -i "$HOME/.ssh/deploy" \
+            -o BatchMode=yes \
+            -o ConnectTimeout=15 \
+            -o ExitOnForwardFailure=yes \
+            -o IdentitiesOnly=yes \
+            -o ServerAliveInterval=15 \
+            -o StrictHostKeyChecking=yes \
+            -L 127.0.0.1:6443:127.0.0.1:6443 \
+            "$SSH_TARGET"
+
       # A kubeconfig for a ServiceAccount scoped to the `oxid` namespace — not
       # the cluster admin one. Minted by infra/k8s/mint-kubeconfig.sh.
       - name: Configure kubectl
@@ -125,6 +154,7 @@ jobs:
           mkdir -p "$HOME/.kube"
           printf '%s' "$KUBECONFIG_B64" | base64 -d > "$HOME/.kube/config"
           chmod 600 "$HOME/.kube/config"
+          kubectl config set-cluster k3s --server=https://127.0.0.1:6443
 
       # **Before the migrations, and that ordering is the point.**
       #

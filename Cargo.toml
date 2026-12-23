@@ -138,6 +138,9 @@ return_self_not_must_use = "allow"
 # no future is `Send` on wasm32 (single-threaded), so the lint is pure noise in
 # oxid-web. On the back it is redundant: `tokio::spawn` already requires `Send`.
 future_not_send = "allow"
+# Leptos expands `#[component]` into a builder made of empty enums, and the lint
+# reports every one of them as ours.
+empty_enums = "allow"
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"

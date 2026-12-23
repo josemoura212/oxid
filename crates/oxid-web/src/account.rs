@@ -1159,13 +1159,12 @@ fn LinkStats(active: RwSignal<Option<OwnedLink>>, locale: Signal<Locale>) -> imp
                 wide=true
                 eyebrow=Signal::derive(move || locale.get().strings().stats_title.to_owned())
                 title=Signal::derive(move || {
-                    active.get().map(|link| link.code).unwrap_or_default()
+                    active.get().map_or_default(|link| link.code)
                 })
                 sub=Signal::derive(move || {
                     active
                         .get()
-                        .map(|link| crate::app::strip_scheme(&link.long_url).to_owned())
-                        .unwrap_or_default()
+                        .map_or_default(|link| crate::app::strip_scheme(&link.long_url).to_owned())
                 })
                 close_label=Signal::derive(move || locale.get().strings().close.to_owned())
                 close=Callback::new(move |()| active.set(None))
@@ -2212,7 +2211,7 @@ mod tests {
 
     #[test]
     fn no_links_means_no_axis() {
-        assert!(day_totals(&[]).is_empty());
+        assert_eq!(day_totals(&[]), Vec::<u64>::new());
     }
 
     /// A short series must not read values off the end of the axis. The lints

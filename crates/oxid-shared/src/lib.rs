@@ -159,6 +159,10 @@ pub struct DomainSummary {
     /// RFC 3339. Absent until the TXT record below is found.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verified_at: Option<String>,
+    /// Whether the domain opens here: pointed at the service and with a certificate.
+    /// Absent when the service does not manage that itself, so it cannot tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live: Option<bool>,
     pub txt_name: String,
     pub txt_value: String,
 }

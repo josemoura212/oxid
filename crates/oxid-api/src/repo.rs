@@ -461,6 +461,7 @@ pub struct Domain {
     pub verification_token: String,
     pub reserved_names: Vec<String>,
     pub verified_at: Option<DateTime<Utc>>,
+    pub live: bool,
 }
 
 /// Connects a domain to an account, or replaces the reserved names of one that is
@@ -480,7 +481,7 @@ pub async fn upsert_domain(
         VALUES ($1, $2, $3, COALESCE($4::text[], '{}'))
         ON CONFLICT ON CONSTRAINT domains_owner_host_key
             DO UPDATE SET reserved_names = COALESCE($4::text[], domains.reserved_names)
-        RETURNING id, host, verification_token, reserved_names, verified_at
+        RETURNING id, host, verification_token, reserved_names, verified_at, live
         "#,
         owner_id,
         host,
@@ -495,7 +496,7 @@ pub async fn list_domains(pool: &PgPool, owner_id: i64) -> Result<Vec<Domain>, s
     sqlx::query_as!(
         Domain,
         r#"
-        SELECT id, host, verification_token, reserved_names, verified_at
+        SELECT id, host, verification_token, reserved_names, verified_at, live
         FROM domains
         WHERE owner_id = $1
         ORDER BY host
@@ -519,7 +520,7 @@ pub async fn find_domain(
     sqlx::query_as!(
         Domain,
         r#"
-        SELECT id, host, verification_token, reserved_names, verified_at
+        SELECT id, host, verification_token, reserved_names, verified_at, live
         FROM domains
         WHERE owner_id = $1 AND host = $2
         "#,
@@ -546,7 +547,7 @@ pub async fn verify_domain(
     sqlx::query!(
         r#"
         UPDATE domains
-        SET verified_at = NULL
+        SET verified_at = NULL, live = FALSE
         WHERE host = $1 AND id <> $2 AND verified_at IS NOT NULL
           AND verification_token <> ALL ($3)
         "#,
@@ -574,25 +575,45 @@ pub async fn verify_domain(
     Ok(verified_at)
 }
 
-/// Fails with a foreign key violation while the domain still has links.
-pub async fn delete_domain(pool: &PgPool, owner_id: i64, host: &str) -> Result<bool, sqlx::Error> {
-    // See `find_domain`.
-    if host.contains('\0') {
-        return Ok(false);
-    }
-
-    let deleted = sqlx::query!(
-        r#"
-        DELETE FROM domains
-        WHERE owner_id = $1 AND host = $2
-        "#,
-        owner_id,
-        host
+/// Another account may have taken the domain since it was read, and then what the
+/// edge says is not about this row.
+pub async fn set_domain_live(pool: &PgPool, id: i64, live: bool) -> Result<(), sqlx::Error> {
+    sqlx::query!(
+        "UPDATE domains SET live = $2 WHERE id = $1 AND verified_at IS NOT NULL",
+        id,
+        live
     )
     .execute(pool)
     .await?;
 
-    Ok(deleted.rows_affected() > 0)
+    Ok(())
+}
+
+/// Removes a domain and says whether this account was the one holding it. `None` when
+/// it is not connected.
+///
+/// Fails with a foreign key violation while the domain still has links.
+pub async fn delete_domain(
+    pool: &PgPool,
+    owner_id: i64,
+    host: &str,
+) -> Result<Option<bool>, sqlx::Error> {
+    // See `find_domain`.
+    if host.contains('\0') {
+        return Ok(None);
+    }
+
+    sqlx::query_scalar!(
+        r#"
+        DELETE FROM domains
+        WHERE owner_id = $1 AND host = $2
+        RETURNING verified_at IS NOT NULL AS "held!"
+        "#,
+        owner_id,
+        host
+    )
+    .fetch_optional(pool)
+    .await
 }
 
 /// Claims a name on a domain. `None` when it already points somewhere else.

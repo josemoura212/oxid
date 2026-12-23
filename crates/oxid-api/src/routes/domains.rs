@@ -68,13 +68,14 @@ fn parse_host(raw: &str, base_url: &str) -> Result<String, AppError> {
     Ok(host)
 }
 
-fn summary(domain: Domain) -> DomainSummary {
+fn summary(state: &AppState, domain: Domain) -> DomainSummary {
     DomainSummary {
         txt_name: txt_name(&domain.host),
         txt_value: txt_value(&domain.verification_token),
         host: domain.host,
         reserved_names: domain.reserved_names,
         verified_at: domain.verified_at.as_ref().map(DateTime::to_rfc3339),
+        live: state.edge.is_some().then_some(domain.live),
     }
 }
 
@@ -122,7 +123,7 @@ pub(super) async fn connect(
     )
     .await?;
 
-    Ok(Json(summary(domain)))
+    Ok(Json(summary(&state, domain)))
 }
 
 pub(super) async fn list(
@@ -131,13 +132,20 @@ pub(super) async fn list(
 ) -> Result<Json<Vec<DomainSummary>>, AppError> {
     let domains = repo::list_domains(&state.db_pool, session.user_id).await?;
 
-    Ok(Json(domains.into_iter().map(summary).collect()))
+    Ok(Json(
+        domains
+            .into_iter()
+            .map(|domain| summary(&state, domain))
+            .collect(),
+    ))
 }
 
-/// Looks for the TXT record and answers with the domain as it stands afterwards.
+/// Looks for the TXT record, opens the domain at the edge once it is proved, and
+/// answers with the domain as it stands afterwards.
 ///
 /// "Not there yet" is a normal answer rather than an error: DNS takes minutes to
-/// spread, and the caller retries.
+/// spread, and the caller retries. A live domain is checked again too: the edge drops
+/// one that stops pointing here, and this is the way back.
 pub(super) async fn verify(
     State(state): State<Arc<AppState>>,
     session: Session,
@@ -147,10 +155,26 @@ pub(super) async fn verify(
         .await?
         .ok_or(AppError::NotFound)?;
 
-    if domain.verified_at.is_some() {
-        return Ok(Json(summary(domain)));
-    }
+    let domain = if domain.verified_at.is_some() {
+        domain
+    } else {
+        prove(&state, domain).await?
+    };
+    let Some(edge) = state.edge.as_ref().filter(|_| domain.verified_at.is_some()) else {
+        return Ok(Json(summary(&state, domain)));
+    };
 
+    let live = edge.open(&domain.host).await.map_err(|err| {
+        tracing::error!(%err, host = domain.host, "could not open the domain at the edge");
+        AppError::Unavailable
+    })?;
+    repo::set_domain_live(&state.db_pool, domain.id, live).await?;
+
+    Ok(Json(summary(&state, Domain { live, ..domain })))
+}
+
+/// The domain, marked as verified when its record is published.
+async fn prove(state: &AppState, domain: Domain) -> Result<Domain, AppError> {
     let records = state
         .dns
         .txt(&txt_name(&domain.host))
@@ -165,7 +189,7 @@ pub(super) async fn verify(
         .map(str::to_owned)
         .collect();
     if !published.contains(&domain.verification_token) {
-        return Ok(Json(summary(domain)));
+        return Ok(domain);
     }
 
     let verified_at: DateTime<Utc> = repo::verify_domain(&state.db_pool, &domain, &published)
@@ -177,10 +201,10 @@ pub(super) async fn verify(
             err => err.into(),
         })?;
 
-    Ok(Json(summary(Domain {
+    Ok(Domain {
         verified_at: Some(verified_at),
         ..domain
-    })))
+    })
 }
 
 pub(super) async fn disconnect(
@@ -188,7 +212,7 @@ pub(super) async fn disconnect(
     session: Session,
     Path(host): Path<String>,
 ) -> Result<StatusCode, AppError> {
-    let removed = repo::delete_domain(&state.db_pool, session.user_id, &host)
+    let held = repo::delete_domain(&state.db_pool, session.user_id, &host)
         .await
         .map_err(|err| {
             if is_foreign_key_violation(&err) {
@@ -196,13 +220,21 @@ pub(super) async fn disconnect(
             } else {
                 err.into()
             }
-        })?;
+        })?
+        .ok_or(AppError::NotFound)?;
 
-    if removed {
-        Ok(StatusCode::NO_CONTENT)
-    } else {
-        Err(AppError::NotFound)
+    // Only the holder's: a claim that was never proved, or was lost, shares the host
+    // with whoever has it now.
+    if held
+        && let Some(edge) = &state.edge
+        && let Err(err) = edge.close(&host).await
+    {
+        // Not the caller's problem: the domain is gone from the account. Left at the
+        // edge it still counts towards its limit.
+        tracing::error!(%err, host, "could not remove the domain from the edge");
     }
+
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[cfg(test)]

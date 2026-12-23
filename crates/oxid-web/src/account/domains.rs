@@ -176,6 +176,7 @@ pub(super) fn ConfirmRemove(
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Trouble {
     Missing,
+    NotLive,
     Connected,
     Invalid,
     Failed(Failure),
@@ -186,10 +187,42 @@ impl Trouble {
         let strings = locale.strings();
         match self {
             Self::Missing => strings.domains_record_missing.to_owned(),
+            Self::NotLive => strings.domains_not_live.to_owned(),
             Self::Connected => strings.domains_already_connected.to_owned(),
             Self::Invalid => strings.domains_invalid.to_owned(),
             Self::Failed(failure) => locale.failure(failure),
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Unproved,
+    /// Proved, on a service that leaves opening domains to whoever runs it.
+    Proved,
+    Opening,
+    Live,
+}
+
+impl Stage {
+    const fn of(domain: &DomainSummary) -> Self {
+        match (&domain.verified_at, domain.live) {
+            (None, _) => Self::Unproved,
+            (Some(_), None) => Self::Proved,
+            (Some(_), Some(false)) => Self::Opening,
+            (Some(_), Some(true)) => Self::Live,
+        }
+    }
+}
+
+/// What a check that answered says. Nothing found is a normal answer, so it takes
+/// where the domain was to tell news from "not yet".
+fn checked(before: Stage, now: Stage) -> Result<Phrase, Trouble> {
+    match now {
+        Stage::Unproved => Err(Trouble::Missing),
+        Stage::Opening if before != Stage::Unproved => Err(Trouble::NotLive),
+        Stage::Opening | Stage::Proved => Ok(|strings| strings.domains_now_verified),
+        Stage::Live => Ok(|strings| strings.domains_now_live),
     }
 }
 
@@ -442,6 +475,7 @@ fn ConnectForm(account: Account, locale: Signal<Locale>, announcer: Announcer) -
 #[derive(Debug, Clone, Copy)]
 struct Row {
     host: StoredValue<String>,
+    item: NodeRef<html::Li>,
     verifying: RwSignal<bool>,
     removing: RwSignal<bool>,
     asking: RwSignal<bool>,
@@ -453,6 +487,7 @@ impl Row {
     fn new(host: String, announcer: Announcer) -> Self {
         Self {
             host: StoredValue::new(host),
+            item: NodeRef::new(),
             verifying: RwSignal::new(false),
             removing: RwSignal::new(false),
             asking: RwSignal::new(false),
@@ -465,33 +500,48 @@ impl Row {
         self.verifying.get() || self.removing.get()
     }
 
-    fn verify(self, account: Account) {
+    fn verify(self, before: Stage, account: Account) {
         let host = self.host.get_value();
         self.verifying.set(true);
         self.trouble.set(None);
+        // It may say this very domain is live, and the answer be that it is not.
+        self.announcer.said.set(None);
         spawn_local(async move {
             let Some(answer) = account.ask(api::verify_domain(&host)).await else {
                 return;
             };
             self.verifying.try_set(false);
             match answer {
-                // A record that is not there yet also answers 200: only the date
-                // says it was found.
-                Ok(domain) if domain.verified_at.is_some() => {
+                Ok(domain) => {
+                    let said = checked(before, Stage::of(&domain));
                     account.domains.update(|list| {
                         if let Some(known) = list.iter_mut().find(|known| known.host == host) {
                             *known = domain;
                         }
                     });
-                    self.announcer
-                        .say(host, |strings| strings.domains_now_verified);
-                }
-                Ok(_) => {
-                    self.trouble.try_set(Some(Trouble::Missing));
+                    match said {
+                        Ok(phrase) => self.announcer.say(host, phrase),
+                        Err(trouble) => {
+                            self.trouble.try_set(Some(trouble));
+                            self.take_focus();
+                        }
+                    }
                 }
                 Err(failure) => {
                     self.trouble.try_set(Some(Trouble::Failed(failure)));
+                    // The proof may have been stored before the rest failed.
+                    account.reload_domains().await;
+                    self.take_focus();
                 }
+            }
+        });
+    }
+
+    /// The pressed button lost the focus: disabled meanwhile, or gone with its stage.
+    fn take_focus(self) {
+        request_animation_frame(move || {
+            if let Some(Some(item)) = self.item.try_get_untracked() {
+                let _outcome = item.focus();
             }
         });
     }
@@ -535,52 +585,63 @@ fn DomainItem(
         ..
     } = domain;
     let row = Row::new(host.clone(), announcer);
-    let verified = Memo::new(move |_| {
+    let stage = Memo::new(move |_| {
         account.domains.with(|list| {
             row.host.with_value(|host| {
                 list.iter()
-                    .any(|known| known.host == *host && known.verified_at.is_some())
+                    .find(|known| known.host == *host)
+                    .map_or(Stage::Unproved, Stage::of)
             })
         })
     });
+    let settled = move || matches!(stage.get(), Stage::Proved | Stage::Live);
 
     view! {
-        <li class="domain-item">
+        <li class="domain-item" tabindex="-1" node_ref=row.item>
             <div class="domain-item__head">
                 <div class="domain-item__id">
                     <span class="domain-item__name">{host}</span>
-                    <DomainStatus verified=verified locale=locale />
+                    <DomainStatus stage=stage locale=locale />
                 </div>
-                <Show when=move || verified.get()>
+                <Show when=settled>
                     <RemoveDomain row=row account=account locale=locale />
                 </Show>
             </div>
-            <Show
-                when=move || verified.get()
-                fallback=move || {
-                    view! {
-                        <PendingDomain
-                            row=row
-                            account=account
-                            locale=locale
-                            name=txt_name.clone()
-                            value=txt_value.clone()
-                        />
+            {move || {
+                let stage = stage.get();
+                let (kind, name, value) = match stage {
+                    Stage::Unproved => ("TXT", txt_name.clone(), txt_value.clone()),
+                    Stage::Opening => ("CNAME", row.host.get_value(), site_host()),
+                    Stage::Proved | Stage::Live => {
+                        return view! {
+                            <PointHere row=row stage=stage account=account locale=locale />
+                        }
+                            .into_any();
                     }
+                };
+                view! {
+                    <PendingDomain
+                        row=row
+                        stage=stage
+                        account=account
+                        locale=locale
+                        kind=kind
+                        name=name
+                        value=value
+                    />
                 }
-            >
-                <PointHere locale=locale />
-            </Show>
+                    .into_any()
+            }}
             {move || row.trouble.get().map(|trouble| row_trouble(trouble, locale))}
         </li>
     }
 }
 
 fn row_trouble(trouble: Trouble, locale: Signal<Locale>) -> AnyView {
-    if trouble == Trouble::Missing {
+    if matches!(trouble, Trouble::Missing | Trouble::NotLive) {
         view! {
             <p class="notice" role="alert">
-                {move || locale.get().strings().domains_record_missing}
+                {move || trouble.text(locale.get())}
             </p>
         }
         .into_any()
@@ -591,24 +652,55 @@ fn row_trouble(trouble: Trouble, locale: Signal<Locale>) -> AnyView {
 }
 
 #[component]
-fn DomainStatus(verified: Memo<bool>, locale: Signal<Locale>) -> impl IntoView {
-    view! {
-        <Show
-            when=move || verified.get()
-            fallback=move || {
-                view! {
-                    <span class="status status--pending">
-                        <Icon glyph=Glyph::Pending />
-                        <span>{move || locale.get().strings().domains_status_pending}</span>
-                    </span>
-                }
-            }
-        >
-            <span class="status status--ok">
-                <Icon glyph=Glyph::Verified />
-                <span>{move || locale.get().strings().domains_status_verified}</span>
+fn DomainStatus(stage: Memo<Stage>, locale: Signal<Locale>) -> impl IntoView {
+    move || {
+        let (class, glyph, phrase): (_, _, Phrase) = match stage.get() {
+            Stage::Unproved => ("status status--pending", Glyph::Pending, |strings| {
+                strings.domains_status_pending
+            }),
+            Stage::Opening => ("status status--pending", Glyph::Pending, |strings| {
+                strings.domains_status_opening
+            }),
+            Stage::Proved => ("status status--ok", Glyph::Verified, |strings| {
+                strings.domains_status_verified
+            }),
+            Stage::Live => ("status status--ok", Glyph::Verified, |strings| {
+                strings.domains_status_live
+            }),
+        };
+        view! {
+            <span class=class>
+                <Icon glyph=glyph />
+                <span>{move || phrase(locale.get().strings())}</span>
             </span>
-        </Show>
+        }
+    }
+}
+
+#[component]
+fn CheckNow(
+    row: Row,
+    stage: Stage,
+    account: Account,
+    locale: Signal<Locale>,
+    class: &'static str,
+) -> impl IntoView {
+    view! {
+        <button
+            type="button"
+            class=class
+            disabled=move || row.busy()
+            on:click=move |_| row.verify(stage, account)
+        >
+            {move || {
+                let strings = locale.get().strings();
+                if row.verifying.get() {
+                    strings.domains_verifying
+                } else {
+                    strings.domains_verify
+                }
+            }}
+        </button>
     }
 }
 
@@ -630,8 +722,10 @@ fn RemoveDomain(row: Row, account: Account, locale: Signal<Locale>) -> impl Into
 #[component]
 fn PendingDomain(
     row: Row,
+    stage: Stage,
     account: Account,
     locale: Signal<Locale>,
+    kind: &'static str,
     name: String,
     value: String,
 ) -> impl IntoView {
@@ -642,7 +736,7 @@ fn PendingDomain(
                     {move || locale.get().strings().domains_record_type}
                 </dt>
                 <dd class="dns-row__body">
-                    <code class="dns-row__value">"TXT"</code>
+                    <code class="dns-row__value">{kind}</code>
                 </dd>
             </div>
             <DnsRow label=|strings| strings.domains_record_name value=name locale=locale />
@@ -650,21 +744,13 @@ fn PendingDomain(
         </dl>
         <div class="domain-item__footer">
             <Show when=move || !row.asking.get()>
-                <button
-                    type="button"
+                <CheckNow
+                    row=row
+                    stage=stage
+                    account=account
+                    locale=locale
                     class="btn btn--accent"
-                    disabled=move || row.busy()
-                    on:click=move |_| row.verify(account)
-                >
-                    {move || {
-                        let strings = locale.get().strings();
-                        if row.verifying.get() {
-                            strings.domains_verifying
-                        } else {
-                            strings.domains_verify
-                        }
-                    }}
-                </button>
+                />
             </Show>
             <RemoveDomain row=row account=account locale=locale />
         </div>
@@ -686,14 +772,30 @@ fn DnsRow(label: Phrase, value: String, locale: Signal<Locale>) -> impl IntoView
 }
 
 #[component]
-fn PointHere(locale: Signal<Locale>) -> impl IntoView {
+fn PointHere(row: Row, stage: Stage, account: Account, locale: Signal<Locale>) -> impl IntoView {
     let target = site_host();
 
     view! {
-        <p class="domain-note">{move || locale.get().strings().domains_cname_hint}</p>
+        <p class="domain-note">{move || {
+            let strings = locale.get().strings();
+            if stage == Stage::Live { strings.domains_cname_live } else { strings.domains_cname_hint }
+        }}</p>
         <div class="domain-item__footer">
             <code class="dns-row__value">{target.clone()}</code>
             <CopyButton text=target locale=locale />
+            // A live domain stops being one when its record goes away.
+            {(stage == Stage::Live)
+                .then(|| {
+                    view! {
+                        <CheckNow
+                            row=row
+                            stage=stage
+                            account=account
+                            locale=locale
+                            class="btn btn--quiet"
+                        />
+                    }
+                })}
         </div>
     }
 }
@@ -702,7 +804,7 @@ fn PointHere(locale: Signal<Locale>) -> impl IntoView {
 mod tests {
     use oxid_shared::DomainSummary;
 
-    use super::{Trouble, normalize_host, refusal, refused_by_server};
+    use super::{Stage, Trouble, checked, normalize_host, refusal, refused_by_server};
     use crate::api::Failure;
 
     #[test]
@@ -722,6 +824,7 @@ mod tests {
             host: "go.example.com".to_owned(),
             reserved_names: vec!["about".to_owned()],
             verified_at: None,
+            live: None,
             txt_name: String::new(),
             txt_value: String::new(),
         }];
@@ -732,6 +835,20 @@ mod tests {
         );
         assert_eq!(refusal(&domains, ""), Some(Trouble::Invalid));
         assert_eq!(refusal(&domains, "links.example.com"), None);
+    }
+
+    #[test]
+    fn a_check_tells_news_from_not_yet() {
+        let said = |before, now| checked(before, now).err();
+
+        assert_eq!(
+            said(Stage::Unproved, Stage::Unproved),
+            Some(Trouble::Missing)
+        );
+        assert_eq!(said(Stage::Unproved, Stage::Opening), None);
+        assert_eq!(said(Stage::Opening, Stage::Opening), Some(Trouble::NotLive));
+        assert_eq!(said(Stage::Live, Stage::Opening), Some(Trouble::NotLive));
+        assert_eq!(said(Stage::Opening, Stage::Live), None);
     }
 
     #[test]

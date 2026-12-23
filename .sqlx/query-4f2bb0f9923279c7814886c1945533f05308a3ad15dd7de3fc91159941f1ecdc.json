@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        INSERT INTO domains (owner_id, host, verification_token, reserved_names)\n        VALUES ($1, $2, $3, COALESCE($4::text[], '{}'))\n        ON CONFLICT ON CONSTRAINT domains_owner_host_key\n            DO UPDATE SET reserved_names = COALESCE($4::text[], domains.reserved_names)\n        RETURNING id, host, verification_token, reserved_names, verified_at\n        ",
+  "query": "\n        SELECT id, host, verification_token, reserved_names, verified_at, live\n        FROM domains\n        WHERE owner_id = $1 AND host = $2\n        ",
   "describe": {
     "columns": [
       {
@@ -57,14 +57,23 @@
             "name": "verified_at"
           }
         }
+      },
+      {
+        "ordinal": 5,
+        "name": "live",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "domains",
+            "name": "live"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
         "Int8",
-        "Text",
-        "Text",
-        "TextArray"
+        "Text"
       ]
     },
     "nullable": [
@@ -72,8 +81,9 @@
       false,
       false,
       false,
-      true
+      true,
+      false
     ]
   },
-  "hash": "f3bb517ec2c07774c2ff0a673cd00c7aca6fbfb21c047f6a9516282a4f295964"
+  "hash": "4f2bb0f9923279c7814886c1945533f05308a3ad15dd7de3fc91159941f1ecdc"
 }

@@ -223,6 +223,21 @@ curl -X POST http://127.0.0.1:3000/v1/domains/go.example.com/verify \
   -H "Authorization: Bearer $OXID_TOKEN"
 ```
 
+Then point the domain at the service with a CNAME record. With the `APP_EDGE__*`
+variables set, the same call also registers the domain on Cloudflare (custom
+hostnames), which issues its certificate, and the answers carry `live`: `false` until
+the record is seen and the certificate is out, `true` once the domain opens. Repeat the
+call to check again. Without those variables `live` is absent, and the certificate and
+the route are up to whoever runs the service.
+
+| Variable | What it is |
+|---|---|
+| `APP_EDGE__API_TOKEN` | Cloudflare token with "SSL and Certificates: Edit" on the zone |
+| `APP_EDGE__ZONE_ID` | the zone with Cloudflare for SaaS enabled |
+| `APP_EDGE__ORIGIN` | proxied host in that zone that reaches this service, such as `customers.example.com` |
+
+The service stops registering at 100 domains, which is what the plan includes.
+
 A domain follows its TXT record. If it changes hands, the new owner's check moves
 it to their account once the previous record is gone, and the names of the previous
 account stop working within a minute.
@@ -252,7 +267,7 @@ with `302`, because its destination can change.
 | Call | Answers |
 |---|---|
 | `POST /v1/domains` | `200`; `400` invalid domain or reserved name, too many domains; `401` |
-| `POST /v1/domains/{host}/verify` | `200`; `401`; `404`; `409` another account proved it and its record is still published |
+| `POST /v1/domains/{host}/verify` | `200`; `401`; `404`; `409` another account proved it and its record is still published; `503` the domain could not be registered on Cloudflare |
 | `DELETE /v1/domains/{host}` | `204`; `401`; `404`; `409` it still has links |
 | `POST /v1/shorten` with a name | `200`, same link if repeated; `400` only one of `domain` and `alias`, invalid name or URL; `401`; `404` domain not yours or not verified; `409` name taken or reserved (`v1` and `health` always are) |
 | `PATCH /v1/urls/{code}` | `200`; `400`; `401`; `404` not a named link of yours, or its domain is no longer verified for your account |

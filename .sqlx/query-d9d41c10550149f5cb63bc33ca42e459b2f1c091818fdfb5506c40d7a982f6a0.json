@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        DELETE FROM domains\n        WHERE owner_id = $1 AND host = $2\n        RETURNING verified_at IS NOT NULL AS \"held!\"\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "held!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "d9d41c10550149f5cb63bc33ca42e459b2f1c091818fdfb5506c40d7a982f6a0"
+}

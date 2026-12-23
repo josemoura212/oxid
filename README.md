@@ -47,14 +47,14 @@ Two properties are worth knowing:
 | HTTP | [Axum](https://github.com/tokio-rs/axum) on Tokio |
 | Database | PostgreSQL 18 via [sqlx](https://github.com/launchbadge/sqlx) (compile-time checked queries) |
 | Cache | Redis, cache-aside with `allkeys-lru`, plus a negative cache |
-| Rate limiting | [`tower_governor`](https://github.com/benwis/tower-governor) on writes only |
+| Rate limiting | [`tower_governor`](https://github.com/benwis/tower-governor) everywhere it costs something, never on the redirect |
 | Front end | [Leptos](https://leptos.dev) CSR compiled to WebAssembly, served by nginx |
 | Config | YAML layers via [`config`](https://github.com/rust-cli/config-rs) + [`secrecy`](https://github.com/iqlusioninc/crates) |
 | Production | k3s on arm64, GitHub Actions, Traefik in front |
 | Observability | `tracing` + Prometheus *(stage 7)* |
 | Load testing | k6 *(stage 9)* |
 
-Reads are deliberately unlimited: the redirect is the path the cache absorbs and
+The redirect is deliberately unlimited: it is the path the cache absorbs and
 the one stages 9–10 push to 11k req/s. Limiting it would punish exactly the
 traffic the system exists to serve.
 

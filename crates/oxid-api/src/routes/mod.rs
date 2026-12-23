@@ -1,78 +1,92 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use anyhow::Context;
 use axum::{
     Router,
     routing::{delete, get, post},
 };
-use tower_governor::{
-    GovernorLayer, governor::GovernorConfigBuilder, key_extractor::SmartIpKeyExtractor,
-};
+use tower_governor::{GovernorLayer, governor::GovernorConfigBuilder};
 use tower_http::trace::TraceLayer;
 
-use crate::{configuration::RateLimitSettings, state::AppState};
+use self::client_ip::ClientIp;
+use crate::{
+    configuration::RateLimitSettings,
+    metrics::{HOUSEKEEPING_INTERVAL, every},
+    state::AppState,
+};
+
+/// One import writes up to a hundred links, so it has a budget of its own.
+const IMPORT_BURST: u32 = 5;
+const IMPORT_REFILL: Duration = Duration::from_mins(1);
+
+/// Every statistics read is a set of `ClickHouse` scans.
+const STATS_BURST: u32 = 30;
+const STATS_REFILL: Duration = Duration::from_secs(1);
 
 /// Fails only on invalid rate-limit settings, which is a bootstrap problem, not
 /// a request one — hence `anyhow` rather than `AppError`.
 pub fn router(state: Arc<AppState>, rate_limit: RateLimitSettings) -> anyhow::Result<Router> {
-    // The default extractor is `PeerIpKeyExtractor`, and it is wrong here twice
-    // over: it needs `ConnectInfo` (absent unless the server is built with
-    // `into_make_service_with_connect_info`, and absent in tests), and behind a
-    // reverse proxy every client shares the proxy's IP — one global limit
-    // instead of one per client.
-    //
-    // `SmartIpKeyExtractor` reads X-Forwarded-For / X-Real-IP and falls back to
-    // the socket address. Those headers are client-supplied, so this is only
-    // sound because Traefik overwrites them before the request arrives. Exposing
-    // this service directly would let anyone bypass the limit by setting the
-    // header themselves.
-    let shorten_limit = GovernorConfigBuilder::default()
-        .per_second(rate_limit.shorten_per_second)
-        .burst_size(rate_limit.shorten_burst)
-        .key_extractor(SmartIpKeyExtractor)
-        .use_headers()
-        .finish()
-        .context("invalid shorten rate limit configuration")?;
+    // Not the library's extractors. `PeerIpKeyExtractor` sees only the proxy, one
+    // bucket for everybody; `SmartIpKeyExtractor` takes the leftmost
+    // X-Forwarded-For entry, which the caller writes. `ClientIp` counts
+    // `proxy_hops` entries from the right, so that number has to match the
+    // proxies actually in front of the service.
+    let client = ClientIp {
+        hops: state.proxy_hops,
+    };
+
+    // One limiter per call, each with its own task dropping the addresses whose
+    // budget is full again: it keeps an entry for every address it has seen.
+    let limit = |period: Duration, burst: u32, routes: &'static str| -> anyhow::Result<_> {
+        let config = GovernorConfigBuilder::default()
+            .period(period)
+            .burst_size(burst)
+            .key_extractor(client)
+            .use_headers()
+            .finish()
+            .with_context(|| format!("invalid rate limit configuration for {routes}"))?;
+        let limiter = config.limiter().clone();
+        tokio::spawn(every(HOUSEKEEPING_INTERVAL, move || {
+            limiter.retain_recent();
+        }));
+
+        Ok(GovernorLayer::new(Arc::new(config)))
+    };
+
+    let shorten_limit = limit(
+        Duration::from_secs(rate_limit.shorten_per_second),
+        rate_limit.shorten_burst,
+        "shortening",
+    )?;
 
     // A second, tighter limiter for the routes where one request is expensive.
     // Separate from the write limit on purpose: sharing would let a burst of
     // ordinary shortening exhaust the budget protecting the costly paths.
     //
-    // Covers three routes, for two different reasons. Login and signup each
-    // spend an Argon2 verification — signup even when the e-mail turns out to be
-    // taken, and login even when it does not exist. Import spends up to a hundred
-    // round trips to Postgres in one call, holding a connection from a pool of
-    // eight while it does.
-    let expensive_limit = GovernorConfigBuilder::default()
-        .per_second(rate_limit.login_per_second)
-        .burst_size(rate_limit.login_burst)
-        .key_extractor(SmartIpKeyExtractor)
-        .use_headers()
-        .finish()
-        .context("invalid rate limit configuration for expensive routes")?;
-
-    let expensive_limit = GovernorLayer::new(Arc::new(expensive_limit));
+    // Covers the routes that spend an Argon2 verification or take a credential —
+    // login spends it even when the e-mail does not exist.
+    let expensive_limit = limit(
+        Duration::from_secs(rate_limit.login_per_second),
+        rate_limit.login_burst,
+        "the expensive routes",
+    )?;
 
     // Tighter than either of the above, because these are the only routes whose
     // cost lands on someone who did not make the request: each call puts a message
     // in a stranger's inbox and spends provider quota. Unlimited, "resend" and
     // "forgot my password" are a mail-bombing tool aimed at any address.
-    let email_limit = GovernorConfigBuilder::default()
-        .per_second(rate_limit.email_per_second)
-        .burst_size(rate_limit.email_burst)
-        .key_extractor(SmartIpKeyExtractor)
-        .use_headers()
-        .finish()
-        .context("invalid rate limit configuration for the email routes")?;
+    let email_limit = limit(
+        Duration::from_secs(rate_limit.email_per_second),
+        rate_limit.email_burst,
+        "the email routes",
+    )?;
 
-    let email_limit = GovernorLayer::new(Arc::new(email_limit));
+    let import_limit = limit(IMPORT_REFILL, IMPORT_BURST, "the import route")?;
+    let stats_limit = limit(STATS_REFILL, STATS_BURST, "the statistics routes")?;
 
     Ok(Router::new()
         .route("/health", get(health::health))
-        .route(
-            "/v1/shorten",
-            post(shorten::shorten).layer(GovernorLayer::new(Arc::new(shorten_limit))),
-        )
+        .route("/v1/shorten", post(shorten::shorten).layer(shorten_limit))
         // The e-mail limit, not the login one, and it is the tighter of the two.
         // Signup spends an Argon2 like login, but it also puts a message in an
         // inbox the caller chose — a confirmation link for a free address, a
@@ -128,17 +142,17 @@ pub fn router(state: Arc<AppState>, rate_limit: RateLimitSettings) -> anyhow::Re
         //
         // Which is exactly why it needs its own ceiling. Requiring a session is
         // not a limit — an account is free, and one call can be a hundred writes.
-        .route(
-            "/v1/urls/import",
-            post(urls::import).layer(expensive_limit.clone()),
-        )
+        .route("/v1/urls/import", post(urls::import).layer(import_limit))
         // The aggregate dashboard: every one of the caller's links at once. A
         // literal segment, so it wins over `{code}` below and never resolves as a
         // shortcode.
-        .route("/v1/urls/overview", get(urls::overview))
+        .route(
+            "/v1/urls/overview",
+            get(urls::overview).layer(stats_limit.clone()),
+        )
         // Click analytics for one owned code. Under `/v1/urls/` so it never
         // collides with a shortcode, which lives at the root.
-        .route("/v1/urls/{code}/stats", get(urls::stats))
+        .route("/v1/urls/{code}/stats", get(urls::stats).layer(stats_limit))
         // Credentials for clients that are not a browser tab — the extension.
         // Minting takes the expensive limit: it is cheap for the server but a
         // stolen session should not be able to mint twelve of them in a second.
@@ -160,6 +174,7 @@ pub fn router(state: Arc<AppState>, rate_limit: RateLimitSettings) -> anyhow::Re
 }
 
 mod accounts;
+mod client_ip;
 mod health;
 mod resolve;
 mod shorten;

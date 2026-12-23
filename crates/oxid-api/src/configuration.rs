@@ -1,6 +1,7 @@
 use std::{
     env,
     net::{IpAddr, SocketAddr},
+    num::NonZeroUsize,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -147,6 +148,10 @@ pub struct ApplicationSettings {
     /// and cache behaviour to the internet. A second listener is reachable from
     /// inside the cluster and nowhere else.
     pub metrics_port: u16,
+    /// How many proxies in front of the service append to `X-Forwarded-For`.
+    /// The client's address is that many entries from the right: too high lets a
+    /// caller choose it, too low makes every client look like a proxy.
+    pub proxy_hops: NonZeroUsize,
 }
 
 impl ApplicationSettings {
@@ -284,7 +289,7 @@ impl ClickHouseSettings {
     }
 }
 
-/// Limits on the two routes that cost something to abuse.
+/// Limits on the routes that cost something to abuse.
 ///
 /// The redirect is deliberately unlimited: it is the path the cache absorbs, the
 /// one stages 9 and 10 push to 11k req/s, and throttling it would punish exactly
@@ -292,9 +297,10 @@ impl ClickHouseSettings {
 /// an Argon2 verification.
 #[derive(Debug, Clone, Copy, Deserialize)]
 pub struct RateLimitSettings {
-    /// Sustained rate, per client key.
+    /// Seconds until one request is given back to a client — not requests per
+    /// second, and the same goes for the other `*_per_second` fields.
     pub shorten_per_second: u64,
-    /// How much a client may exceed the sustained rate before being throttled.
+    /// How many requests a client can spend at once.
     pub shorten_burst: u32,
 
     /// Login is limited far harder than writing, and not because of rows.
@@ -764,6 +770,17 @@ mod tests {
             .validate(environment)
             .err()
             .map_or_default(|invalid| invalid.problems().to_vec())
+    }
+
+    /// The number of proxies decides which `X-Forwarded-For` entry is the client:
+    /// the CDN and the edge proxy in production, a single hop elsewhere.
+    #[test]
+    fn production_counts_two_proxies_and_a_laptop_one() {
+        let production = assemble("production", &CLUSTER_ENV).expect("must load");
+        let local = assemble("local", &[]).expect("must load");
+
+        assert_eq!(production.application.proxy_hops.get(), 2);
+        assert_eq!(local.application.proxy_hops.get(), 1);
     }
 
     /// What actually ships has to pass. If this fails, the validator is wrong

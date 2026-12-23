@@ -6,7 +6,7 @@
 //! stated here — a panic in a helper is still a failing test, which is the point.
 #![allow(clippy::unwrap_used)]
 
-use std::sync::Arc;
+use std::{num::NonZeroUsize, sync::Arc};
 
 use axum::{
     Router,
@@ -46,6 +46,11 @@ const HASH_WAIT_MS: u64 = 5_000;
 /// of requests in a loop from one address, which is exactly what it exists to
 /// stop. Rate limiting has its own test.
 fn app(pool: PgPool) -> Router {
+    app_with(pool, permissive_rate_limit())
+}
+
+/// One hop: the last `X-Forwarded-For` entry is the client.
+fn app_with(pool: PgPool, rate_limit: RateLimitSettings) -> Router {
     let state = Arc::new(AppState {
         db_pool: pool,
         cache: Cache::disabled(),
@@ -57,6 +62,7 @@ fn app(pool: PgPool) -> Router {
         site_url: BASE_URL.to_owned(),
         require_confirmation: true,
         base_url: BASE_URL.to_owned(),
+        proxy_hops: NonZeroUsize::MIN,
         clicks: ClickSink::disabled(),
         clicks_tx: ClickTx::disabled(),
         hasher: Hasher::new(
@@ -68,7 +74,7 @@ fn app(pool: PgPool) -> Router {
         session_ttl_seconds: 3600,
     });
 
-    routes::router(state, permissive_rate_limit()).unwrap()
+    routes::router(state, rate_limit).unwrap()
 }
 
 const fn permissive_rate_limit() -> RateLimitSettings {
@@ -82,6 +88,24 @@ const fn permissive_rate_limit() -> RateLimitSettings {
         hash_concurrency: HASH_CONCURRENCY,
         hash_wait_ms: HASH_WAIT_MS,
     }
+}
+
+/// Two writes at once. Everything else stays permissive, so a test about the
+/// write limit has no other way to fail.
+const fn tight_write_limit() -> RateLimitSettings {
+    RateLimitSettings {
+        shorten_per_second: 60,
+        shorten_burst: 2,
+        ..permissive_rate_limit()
+    }
+}
+
+async fn statuses(app: &Router, requests: Vec<Request<Body>>) -> Vec<StatusCode> {
+    let mut statuses = Vec::new();
+    for request in requests {
+        statuses.push(app.clone().oneshot(request).await.unwrap().status());
+    }
+    statuses
 }
 
 /// The rate limiter keys on the client IP, taken from X-Forwarded-For. `oneshot`
@@ -309,44 +333,7 @@ async fn malformed_code_is_not_found_too(pool: PgPool) {
 /// redirect stays unlimited on purpose — see `RateLimitSettings`.
 #[sqlx::test(migrations = "../../migrations")]
 async fn shorten_is_rate_limited_and_the_redirect_is_not(pool: PgPool) {
-    let state = Arc::new(AppState {
-        db_pool: pool,
-        cache: Cache::disabled(),
-        // No Redis here, so nobody can be signed in — which is what these tests
-        // want: they cover the anonymous surface.
-        sessions: SessionStore::disabled(),
-        tokens: OneTimeTokens::disabled(),
-        mailer: Mailer::disabled(),
-        site_url: BASE_URL.to_owned(),
-        require_confirmation: true,
-        base_url: BASE_URL.to_owned(),
-        clicks: ClickSink::disabled(),
-        clicks_tx: ClickTx::disabled(),
-        hasher: Hasher::new(
-            HASH_CONCURRENCY,
-            std::time::Duration::from_millis(HASH_WAIT_MS),
-            Decoy::generate().unwrap(),
-        ),
-        secure_cookies: true,
-        session_ttl_seconds: 3600,
-    });
-    let app = routes::router(
-        state,
-        RateLimitSettings {
-            shorten_per_second: 1,
-            shorten_burst: 2,
-            // Left permissive: this test is about the write limit, and a tight
-            // login limit here would only add a way for it to fail for the
-            // wrong reason.
-            login_per_second: 1_000,
-            login_burst: 10_000,
-            email_per_second: 1_000,
-            email_burst: 10_000,
-            hash_concurrency: HASH_CONCURRENCY,
-            hash_wait_ms: HASH_WAIT_MS,
-        },
-    )
-    .unwrap();
+    let app = app_with(pool, tight_write_limit());
 
     let mut statuses = Vec::new();
     for i in 0..10 {
@@ -383,6 +370,108 @@ async fn shorten_is_rate_limited_and_the_redirect_is_not(pool: PgPool) {
             "the redirect must not be rate limited"
         );
     }
+}
+
+/// Only the entry the proxy appended identifies the client; what stands to its
+/// left is free text from the caller.
+#[sqlx::test(migrations = "../../migrations")]
+async fn the_write_limit_is_keyed_on_the_entry_the_proxy_wrote(pool: PgPool) {
+    let app = app_with(pool, tight_write_limit());
+
+    let requests = (1..=3)
+        .map(|n| {
+            post_shorten_from(
+                "https://example.com/forwarded",
+                &format!("192.0.2.{n}, 198.51.100.1"),
+            )
+        })
+        .collect();
+
+    assert_eq!(
+        statuses(&app, requests).await,
+        [
+            StatusCode::OK,
+            StatusCode::OK,
+            StatusCode::TOO_MANY_REQUESTS
+        ]
+    );
+}
+
+/// An IPv6 client owns a whole /64, so that is what gets one budget.
+#[sqlx::test(migrations = "../../migrations")]
+async fn the_write_limit_counts_ipv6_by_the_64(pool: PgPool) {
+    let app = app_with(pool, tight_write_limit());
+    let url = "https://example.com/ipv6";
+
+    let requests = [
+        "2001:db8:0:1::1",
+        "2001:db8:0:1::2",
+        "2001:db8:0:1:ffff::3",
+        "2001:db8:0:2::1",
+    ]
+    .into_iter()
+    .map(|client| post_shorten_from(url, client))
+    .collect();
+
+    assert_eq!(
+        statuses(&app, requests).await,
+        [
+            StatusCode::OK,
+            StatusCode::OK,
+            StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::OK
+        ]
+    );
+}
+
+/// One import writes up to a hundred links, so it does not share the budget of
+/// the cheaper routes. The limiter answers before the session check.
+#[sqlx::test(migrations = "../../migrations")]
+async fn import_has_its_own_budget_of_five(pool: PgPool) {
+    let app = app(pool);
+    let requests = (0..6)
+        .map(|_| post_json("/v1/urls/import", &json!({ "urls": [] })))
+        .collect();
+
+    let mut expected = vec![StatusCode::UNAUTHORIZED; 5];
+    expected.push(StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(statuses(&app, requests).await, expected);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn the_statistics_reads_share_a_limit(pool: PgPool) {
+    let app = app(pool);
+    let read = |path: &str| {
+        Request::builder()
+            .uri(path)
+            .header("x-forwarded-for", CLIENT_IP)
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    let burst = (0..30).map(|_| read("/v1/urls/overview")).collect();
+    assert_eq!(statuses(&app, burst).await, [StatusCode::UNAUTHORIZED; 30]);
+
+    // A few more than one: a token comes back every second.
+    let after = (0..5).map(|_| read("/v1/urls/aaaaaaa/stats")).collect();
+    assert!(
+        statuses(&app, after)
+            .await
+            .contains(&StatusCode::TOO_MANY_REQUESTS)
+    );
+}
+
+/// A link has one address. Padding the code with zeros decodes to the same
+/// number, and must not resolve.
+#[sqlx::test(migrations = "../../migrations")]
+async fn only_the_canonical_code_redirects(pool: PgPool) {
+    let app = app(pool);
+    let body = shorten(&app, "https://example.com/canonical").await;
+
+    let padded = get_code(&format!("0{}", body.code));
+    let response = app.oneshot(padded).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
 #[sqlx::test(migrations = "../../migrations")]

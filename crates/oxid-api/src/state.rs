@@ -1,3 +1,5 @@
+use std::num::NonZeroUsize;
+
 use anyhow::Context;
 use sqlx::{PgPool, postgres::PgPoolOptions};
 
@@ -38,6 +40,8 @@ pub struct AppState {
     /// worker holds its own clone for writing; this one only ever reads.
     pub clicks: ClickSink,
     pub base_url: String,
+    /// See [`crate::configuration::ApplicationSettings::proxy_hops`].
+    pub proxy_hops: NonZeroUsize,
     /// Runs Argon2 off the runtime and under a concurrency cap. Holds the decoy,
     /// so the unknown-e-mail path costs the same as the known one — and takes a
     /// slot like any other, or it would be a way around the cap.
@@ -116,6 +120,7 @@ impl AppState {
             clicks_tx,
             clicks,
             base_url,
+            proxy_hops: settings.application.proxy_hops,
             hasher,
             secure_cookies,
             session_ttl_seconds,

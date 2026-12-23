@@ -7,7 +7,7 @@
 //! only works once a session exists.
 #![allow(clippy::unwrap_used)]
 
-use std::{sync::Arc, time::Duration};
+use std::{num::NonZeroUsize, sync::Arc, time::Duration};
 
 use axum::{
     Router,
@@ -95,6 +95,7 @@ async fn state(pool: &PgPool) -> Arc<AppState> {
         site_url: BASE_URL.to_owned(),
         require_confirmation: true,
         base_url: BASE_URL.to_owned(),
+        proxy_hops: NonZeroUsize::MIN,
         clicks: ClickSink::disabled(),
         clicks_tx: ClickTx::disabled(),
         hasher: Hasher::new(4, Duration::from_secs(5), Decoy::generate().unwrap()),
@@ -144,6 +145,7 @@ fn post_with_cookie(path: &str, body: &serde_json::Value, cookie: &str) -> Reque
 fn get_with_cookie(path: &str, cookie: &str) -> Request<Body> {
     Request::builder()
         .uri(path)
+        .header("x-forwarded-for", CLIENT_IP)
         .header(header::COOKIE, cookie)
         .body(Body::empty())
         .unwrap()
@@ -171,7 +173,7 @@ async fn body_json<T: serde::de::DeserializeOwned>(response: axum::response::Res
 }
 
 /// The rate limiter on signup/login keys on the client IP via X-Forwarded-For.
-/// `oneshot` has no socket, so without this header `SmartIpKeyExtractor` finds no
+/// `oneshot` has no socket, so without this header the limiter finds no
 /// key and the layer answers 500 before the handler ever runs — the same header
 /// Traefik sets in front of the real service.
 const CLIENT_IP: &str = "203.0.113.42";
@@ -362,6 +364,7 @@ async fn the_session_cookie_is_hardened(pool: PgPool) {
         site_url: BASE_URL.to_owned(),
         require_confirmation: true,
         base_url: BASE_URL.to_owned(),
+        proxy_hops: NonZeroUsize::MIN,
         clicks: ClickSink::disabled(),
         clicks_tx: ClickTx::disabled(),
         hasher: Hasher::new(4, Duration::from_secs(5), Decoy::generate().unwrap()),
@@ -551,6 +554,7 @@ async fn logout_all_revokes_every_device(pool: PgPool) {
         site_url: BASE_URL.to_owned(),
         require_confirmation: true,
         base_url: BASE_URL.to_owned(),
+        proxy_hops: NonZeroUsize::MIN,
         clicks: ClickSink::disabled(),
         clicks_tx: ClickTx::disabled(),
         hasher: Hasher::new(4, Duration::from_secs(5), Decoy::generate().unwrap()),
@@ -717,6 +721,7 @@ async fn the_overview_needs_a_session(pool: PgPool) {
         .oneshot(
             Request::builder()
                 .uri("/v1/urls/overview")
+                .header("x-forwarded-for", CLIENT_IP)
                 .body(Body::empty())
                 .unwrap(),
         )

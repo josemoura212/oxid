@@ -357,6 +357,7 @@ pub(super) async fn login(
         Json(AccountResponse {
             id: credentials.user_id,
             email: email.to_owned(),
+            domains: state.can_connect_domains(credentials.user_id),
         }),
     )
         .into_response())
@@ -634,6 +635,7 @@ pub(super) async fn me(
     Ok(Json(AccountResponse {
         id: session.user_id,
         email,
+        domains: state.can_connect_domains(session.user_id),
     }))
 }
 

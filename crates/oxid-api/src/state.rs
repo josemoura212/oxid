@@ -52,6 +52,8 @@ pub struct AppState {
     pub clicks: ClickSink,
     pub base_url: String,
     pub proxy_hops: NonZeroUsize,
+    /// See [`crate::configuration::ApplicationSettings::domains_account`].
+    pub domains_account: Option<i64>,
     /// Runs Argon2 off the runtime and under a concurrency cap. Holds the decoy,
     /// so the unknown-e-mail path costs the same as the known one — and takes a
     /// slot like any other, or it would be a way around the cap.
@@ -64,6 +66,11 @@ pub struct AppState {
 }
 
 impl AppState {
+    pub fn can_connect_domains(&self, user_id: i64) -> bool {
+        self.domains_account
+            .is_none_or(|account| account == user_id)
+    }
+
     /// `connect`, not `connect_lazy`: opens the first connection right away,
     /// so a database that is down fails the boot, not the first request.
     ///
@@ -153,6 +160,7 @@ impl AppState {
             clicks,
             base_url,
             proxy_hops: settings.application.proxy_hops,
+            domains_account: settings.application.domains_account,
             hasher,
             secure_cookies,
             session_ttl_seconds,

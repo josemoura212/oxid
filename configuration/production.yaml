@@ -7,6 +7,8 @@ application:
   base_url: https://oxid.uk
   # The CDN and the edge proxy.
   proxy_hops: 2
+  # Custom domains are open to this account only. Remove the line to open them to all.
+  domains_account: 1
 
 database:
   require_ssl: true

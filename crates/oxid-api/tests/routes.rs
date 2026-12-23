@@ -67,6 +67,7 @@ fn app_with(pool: PgPool, rate_limit: RateLimitSettings) -> Router {
         require_confirmation: true,
         base_url: BASE_URL.to_owned(),
         proxy_hops: NonZeroUsize::MIN,
+        domains_account: None,
         clicks: ClickSink::disabled(),
         clicks_tx: ClickTx::disabled(),
         hasher: Hasher::new(

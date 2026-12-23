@@ -179,6 +179,9 @@ pub struct ApplicationSettings {
     /// The client's address is that many entries from the right: too high lets a
     /// caller choose it, too low makes every client look like a proxy.
     pub proxy_hops: NonZeroUsize,
+    /// The only account that can connect a domain. Absent opens it to every account.
+    #[serde(default)]
+    pub domains_account: Option<i64>,
 }
 
 impl ApplicationSettings {

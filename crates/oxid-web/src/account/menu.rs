@@ -131,15 +131,17 @@ fn AccountDropdown(
                     .map(|email| view! { <p class="account-dropdown__email">{email}</p> })
             }}
             <ul class="account-dropdown__list">
-                <li>
-                    <button
-                        class="account-dropdown__item"
-                        type="button"
-                        on:click=move |_| go(Shelf::Domains)
-                    >
-                        {move || locale.get().strings().domains_title}
-                    </button>
-                </li>
+                <Show when=move || account.domains_open.get()>
+                    <li>
+                        <button
+                            class="account-dropdown__item"
+                            type="button"
+                            on:click=move |_| go(Shelf::Domains)
+                        >
+                            {move || locale.get().strings().domains_title}
+                        </button>
+                    </li>
+                </Show>
                 <li>
                     <button
                         class="account-dropdown__item"

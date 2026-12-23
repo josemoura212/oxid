@@ -98,6 +98,12 @@ pub(super) async fn connect(
 ) -> Result<Json<DomainSummary>, AppError> {
     let Json(payload) = payload.map_err(|err| AppError::InvalidBody(err.body_text()))?;
 
+    if !state.can_connect_domains(session.user_id) {
+        return Err(AppError::InvalidInput(
+            "custom domains are not open to this account",
+        ));
+    }
+
     let host = parse_host(&payload.host, &state.base_url)?;
     let reserved: Option<Vec<String>> = payload.reserved_names.map(|names| {
         names

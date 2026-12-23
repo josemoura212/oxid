@@ -239,6 +239,10 @@ conta de quem hospeda o serviço.
 | `APP_EDGE__ZONE_ID` | a zona com o Cloudflare for SaaS ligado |
 | `APP_EDGE__ORIGIN` | host com proxy nessa zona que chega a este serviço, como `customers.example.com` |
 
+Defina `APP_APPLICATION__DOMAINS_ACCOUNT` com o id de uma conta para deixar o domínio
+personalizado só com ela: as outras não veem o item no menu, e conectar um domínio responde
+`400`.
+
 Quem tem o domínio na Cloudflare não precisa criar os registros à mão:
 `GET /v1/domains/{host}/setup` devolve `url`, um link assinado do
 [Domain Connect](https://www.domainconnect.org) em que a Cloudflare cria os dois quando o dono

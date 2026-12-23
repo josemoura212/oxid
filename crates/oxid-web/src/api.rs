@@ -81,7 +81,14 @@ async fn get<T: DeserializeOwned>(path: &str) -> Result<T, String> {
 }
 
 pub async fn shorten(url: String) -> Result<ShortenResponse, String> {
-    post("/v1/shorten", &ShortenRequest { url }).await
+    post(
+        "/v1/shorten",
+        &ShortenRequest {
+            url,
+            ..Default::default()
+        },
+    )
+    .await
 }
 
 /// Creates an account and asks the server to mail a confirmation link.

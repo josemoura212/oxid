@@ -120,6 +120,8 @@ pub(super) async fn list(
             code,
             long_url: row.long_url,
             created_at: row.created_at.to_rfc3339(),
+            alias: None,
+            url_changed_at: None,
         });
     }
 
@@ -349,6 +351,7 @@ pub(super) async fn overview(
 
         links.push(OverviewLink {
             code,
+            alias: None,
             total: group.total,
             clicks: align_to_grid(&grid, &group.series),
         });

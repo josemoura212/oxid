@@ -17,9 +17,31 @@ pub const PROBLEM_JSON: &str = "application/problem+json";
 /// so a longer link would be one that does not work where it points.
 pub const MAX_URL_LEN: usize = 8192;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Longest name a link can have on a custom domain.
+pub const MAX_ALIAS_LEN: usize = 40;
+
+/// Whether `alias` can name a link on a custom domain: lowercase letters, digits
+/// and hyphens between them.
+///
+/// Shared so the form refuses exactly what the API would.
+pub fn is_valid_alias(alias: &str) -> bool {
+    (1..=MAX_ALIAS_LEN).contains(&alias.len())
+        && alias
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        && !alias.starts_with('-')
+        && !alias.ends_with('-')
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ShortenRequest {
     pub url: String,
+    /// One of the account's verified domains. Goes with `alias`: either both are
+    /// present or the link gets a generated code on the service's own domain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -100,6 +122,44 @@ pub struct OwnedLink {
     pub long_url: String,
     /// RFC 3339. Doubles as the pagination cursor, alongside `code`.
     pub created_at: String,
+    /// The chosen name, when the link lives on a custom domain. Only these can be
+    /// pointed somewhere else or removed: a generated code never changes meaning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+    /// RFC 3339. When the destination last changed, absent if it never did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url_changed_at: Option<String>,
+}
+
+/// Points a named link at another URL.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateLinkRequest {
+    pub url: String,
+}
+
+/// Most domains one account can connect.
+pub const MAX_DOMAINS: usize = 5;
+
+/// Most names one domain can reserve for its own site.
+pub const MAX_RESERVED_NAMES: usize = 100;
+
+/// Connects a domain, or replaces the reserved names of one already connected.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DomainRequest {
+    pub host: String,
+    #[serde(default)]
+    pub reserved_names: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DomainSummary {
+    pub host: String,
+    pub reserved_names: Vec<String>,
+    /// RFC 3339. Absent until the TXT record below is found.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_at: Option<String>,
+    pub txt_name: String,
+    pub txt_value: String,
 }
 
 /// One page of an owner's links.
@@ -187,6 +247,9 @@ pub struct OverviewStats {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OverviewLink {
     pub code: String,
+    /// The chosen name, for links on a custom domain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
     /// Clicks over the whole window — what the links are ranked by.
     pub total: u64,
     /// Clicks per day, the same length and order as [`OverviewStats::days`].

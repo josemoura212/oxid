@@ -2187,6 +2187,7 @@ mod tests {
     fn link(code: &str, clicks: &[u64]) -> OverviewLink {
         OverviewLink {
             code: code.to_owned(),
+            alias: None,
             total: clicks.iter().copied().sum(),
             clicks: clicks.to_vec(),
         }

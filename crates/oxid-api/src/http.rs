@@ -8,14 +8,11 @@ use std::time::Duration;
 /// would hold the connection and make the feature look broken.
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Builds a client with a timeout and the process-wide TLS provider.
+/// Builds a client with a timeout.
 ///
 /// Meant to be called once per dependency and cloned: a `reqwest::Client` owns the
 /// connection pool, and one per call would open a fresh TLS session every time.
 pub fn client() -> reqwest::Client {
-    // `Err` only means a provider is already installed, which is what this wants.
-    let _ = rustls::crypto::ring::default_provider().install_default();
-
     reqwest::Client::builder()
         .timeout(TIMEOUT)
         .build()

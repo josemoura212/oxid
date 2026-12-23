@@ -4,11 +4,12 @@ use crate::{configuration::CacheSettings, repo::NameTarget};
 
 /// Namespace prefix, so a future key type cannot collide with a shortcode.
 ///
-/// Bumped to `u2:` when the stored value gained an ownership flag (stage 12): the
-/// old `u:` entries hold a bare URL and would be misread under the new format, so
-/// a new namespace abandons them to LRU and repopulates. The cache is disposable,
-/// so this is a format bump, not a migration.
-const KEY_PREFIX: &str = "u2:";
+/// Bumped when an older release can leave here something this one would misread,
+/// which abandons the old entries to LRU. The cache is disposable, so this is not a
+/// migration. `u2:` came with the ownership flag (stage 12). `u3:` came with named
+/// links (stage 17): the release before them answers for their codes too, and
+/// would cache one with no expiry during a rollout or after a rollback.
+const KEY_PREFIX: &str = "u3:";
 
 /// Marks "no URL is registered under this code". Cannot be mistaken for a real
 /// value because a stored positive value always begins with an ownership flag.

@@ -57,6 +57,7 @@ struct Totals {
 #[derive(Deserialize)]
 struct Registered {
     id: String,
+    hostname: String,
     status: String,
     ssl: Option<Certificate>,
 }
@@ -125,7 +126,11 @@ impl Edge {
         // In the URL as is: like the resolver, it only gets validated host names.
         let found = self.list(&format!("?hostname={host}")).await?;
 
-        Ok(found.result.into_iter().next())
+        // What comes back may be deleted: the filter is not trusted to be exact.
+        Ok(found
+            .result
+            .into_iter()
+            .find(|known| known.hostname == host))
     }
 
     async fn register(&self, host: &str) -> Result<(), EdgeError> {

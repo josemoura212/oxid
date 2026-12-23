@@ -589,6 +589,7 @@ async fn cdn_list(
         .map(|host| {
             json!({
                 "id": host.sent.hostname,
+                "hostname": host.sent.hostname,
                 "status": host.status,
                 "ssl": { "status": host.certificate },
             })

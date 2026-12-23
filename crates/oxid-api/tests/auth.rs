@@ -649,7 +649,7 @@ async fn the_overview_answers_a_dense_day_axis(pool: PgPool) {
 
     assert_eq!(stats.days.len(), 8, "seven days back, plus today");
     // No clicks recorded (the sink is disabled), so there is no line to draw.
-    assert!(stats.links.is_empty());
+    assert!(stats.links.is_empty(), "{:?}", stats.links);
 }
 
 /// With a link owned, the overview takes its other path — the one that asks
@@ -688,9 +688,9 @@ async fn the_overview_answers_totals_for_an_account_with_links(pool: PgPool) {
     assert_eq!(stats.total, 0, "the link exists, nobody has clicked it");
     assert_eq!(stats.unique, 0);
     assert_eq!(stats.breakdown.bots, 0);
-    assert!(stats.breakdown.countries.is_empty());
-    assert!(stats.breakdown.devices.is_empty());
-    assert!(stats.breakdown.referrers.is_empty());
+    assert!(stats.breakdown.countries.is_empty(), "{stats:?}");
+    assert!(stats.breakdown.devices.is_empty(), "{stats:?}");
+    assert!(stats.breakdown.referrers.is_empty(), "{stats:?}");
 }
 
 /// `days` is clamped to the 30-day ClickHouse TTL, so a longer ask cannot produce

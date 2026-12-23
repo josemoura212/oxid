@@ -765,8 +765,7 @@ mod tests {
         settings
             .validate(environment)
             .err()
-            .map(|invalid| invalid.problems().to_vec())
-            .unwrap_or_default()
+            .map_or_default(|invalid| invalid.problems().to_vec())
     }
 
     /// What actually ships has to pass. If this fails, the validator is wrong
@@ -911,8 +910,8 @@ mod tests {
         let enumeration = super::Tradeoff::EnumerationOpen.message();
         let silent = super::Tradeoff::NobodyReceivesMail.message();
 
-        assert!(!enumeration.is_empty());
-        assert!(!silent.is_empty());
+        assert_ne!(enumeration, "");
+        assert_ne!(silent, "");
         assert_ne!(enumeration, silent);
     }
 
@@ -1014,7 +1013,8 @@ mod tests {
     fn nothing_is_flagged_outside_production() {
         let settings = assemble("local", &[]).expect("local must load");
 
-        assert!(settings.tradeoffs(super::Environment::Local).is_empty());
+        let flagged = settings.tradeoffs(super::Environment::Local);
+        assert!(flagged.is_empty(), "{flagged:?}");
     }
 
     /// The two things a production deploy can give up, each named once.

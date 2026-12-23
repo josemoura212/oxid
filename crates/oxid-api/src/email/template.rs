@@ -108,7 +108,7 @@ pub(super) fn shell(
     footer: &str,
 ) -> String {
     let body: String = paragraphs.iter().map(|text| paragraph(text)).collect();
-    let action = cta.map(button).unwrap_or_default();
+    let action = cta.map_or_default(button);
 
     format!(
         r#"<!doctype html>

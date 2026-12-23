@@ -744,6 +744,7 @@ async fn the_overview_counts_a_link_older_than_the_newest_fifty(pool: PgPool) {
         .oneshot(
             Request::builder()
                 .uri("/v1/urls/overview")
+                .header("x-forwarded-for", "203.0.113.10")
                 .header(header::AUTHORIZATION, format!("Bearer {}", minted.secret))
                 .body(Body::empty())
                 .unwrap(),

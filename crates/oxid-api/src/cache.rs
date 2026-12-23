@@ -26,7 +26,8 @@ const NAME_PREFIX: &str = "n1:";
 /// How long a name is served before Postgres is asked again.
 ///
 /// Every edit writes through, so this only bounds the leftovers: a write that
-/// failed, or a reader that raced a removal and put the old value back.
+/// failed, a reader that raced a removal and put the old value back, or the names
+/// of an account that lost the domain.
 const NAME_TTL_SECONDS: u64 = 60;
 
 /// What the cache knows about a code. `None` from [`Cache::get`] means the cache

@@ -676,6 +676,9 @@ pub async fn resolve_alias(
 /// Points a named link at another URL. `None` when the code is not a named link of
 /// this account.
 ///
+/// Nor when the account no longer holds the domain. The caller caches the result
+/// by host and name, and the same name may belong to the new holder by now.
+///
 /// Setting the destination it already has is not a change, so it leaves
 /// `url_changed_at` alone.
 pub async fn retarget_alias(
@@ -692,6 +695,7 @@ pub async fn retarget_alias(
             url_changed_at = CASE WHEN sc.url_id = u.id THEN sc.url_changed_at ELSE now() END
         FROM domains d, urls u
         WHERE sc.id = $1 AND sc.owner_id = $2 AND d.id = sc.domain_id AND u.id = $3
+          AND d.verified_at IS NOT NULL
         RETURNING sc.id AS code_id, u.long_url, sc.created_at,
                   d.host AS "host?", sc.alias, sc.url_changed_at
         "#,

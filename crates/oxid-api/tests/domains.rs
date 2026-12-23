@@ -473,18 +473,26 @@ async fn a_host_goes_to_whoever_proves_it(pool: PgPool) {
 async fn a_domain_that_changed_hands_leaves_the_old_account(pool: PgPool) {
     let seller = account(&pool, "ana@example.com").await;
     let buyer = account(&pool, "bruno@example.com").await;
-    prove(&pool, &seller, HOST).await;
-    let app = plain_app(&pool);
-    named(&app, &seller, URL, HOST, "launch").await;
+    let host = fresh_host();
+    prove(&pool, &seller, &host).await;
+    let app = cached_app(&pool).await;
+    let sold = named(&app, &seller, URL, &host, "launch").await;
 
-    prove(&pool, &buyer, HOST).await;
+    prove(&pool, &buyer, &host).await;
 
-    let old_name = visit(&app, HOST, "launch").await;
+    let old_name = visit(&plain_app(&pool), &host, "launch").await;
     assert_eq!(old_name.status(), StatusCode::NOT_FOUND);
-    let refused = create(&app, Some(&seller), URL, HOST, "sale").await;
-    assert_eq!(refused.status(), StatusCode::NOT_FOUND);
-    named(&app, &buyer, OTHER_URL, HOST, "launch").await;
-    assert_redirects(&visit(&app, HOST, "launch").await, OTHER_URL);
+    named(&app, &buyer, OTHER_URL, &host, "launch").await;
+
+    // Both accounts have a link under this host and name, and the cache has one
+    // entry for it.
+    for response in [
+        retarget(&app, &seller, &sold.code, URL).await,
+        create(&app, Some(&seller), URL, &host, "launch").await,
+    ] {
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+    assert_redirects(&visit(&app, &host, "launch").await, OTHER_URL);
 }
 
 #[sqlx::test(migrations = "../../migrations")]

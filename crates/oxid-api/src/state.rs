@@ -91,9 +91,9 @@ impl AppState {
             decoy,
         );
 
-        // Off by default. When a backend is selected it connects and creates the
-        // table, and degrades to disabled if it cannot — analytics never fails
-        // the boot, because it is on no request path. See [`ClickSink::connect`].
+        // Off by default. When a backend is selected it creates the table, now or
+        // once the server answers — analytics never fails the boot, because the
+        // redirect does not depend on it. See [`ClickSink::connect`].
         let clicks = ClickSink::connect(&settings.analytics).await;
         // The worker takes its own clone to write with; `clicks` stays for the
         // dashboard to read. `spawn` returns a no-op sender when the sink is off.

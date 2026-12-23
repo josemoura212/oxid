@@ -10,7 +10,7 @@ use url::Url;
 use super::{named_url, shortcode};
 use crate::{
     auth::MaybeSession,
-    error::AppError,
+    error::{AppError, is_foreign_key_violation},
     repo::{self, NameTarget},
     state::AppState,
 };
@@ -137,7 +137,15 @@ async fn named(
 
     let url_id = repo::upsert_url(&state.db_pool, long_url).await?;
     let code_id = repo::claim_alias(&state.db_pool, owner_id, url_id, domain.id, alias)
-        .await?
+        .await
+        .map_err(|err| {
+            // Disconnected since it was read above.
+            if is_foreign_key_violation(&err) {
+                AppError::NotFound
+            } else {
+                err.into()
+            }
+        })?
         .ok_or(AppError::AliasTaken)?;
     let code = shortcode(code_id)?;
 

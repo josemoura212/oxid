@@ -485,7 +485,7 @@ pub async fn upsert_domain(
         owner_id,
         host,
         verification_token,
-        reserved_names as Option<&[String]>
+        reserved_names
     )
     .fetch_one(pool)
     .await

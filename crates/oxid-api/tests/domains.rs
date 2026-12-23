@@ -141,7 +141,7 @@ async fn call(
     if let Some(secret) = secret {
         request = request.header(header::AUTHORIZATION, format!("Bearer {secret}"));
     }
-    let body = body.map(|value| value.to_string()).unwrap_or_default();
+    let body = body.map_or_default(|value| value.to_string());
 
     app.clone()
         .oneshot(request.body(Body::from(body)).unwrap())

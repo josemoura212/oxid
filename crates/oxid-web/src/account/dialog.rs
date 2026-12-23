@@ -1,9 +1,18 @@
 //! Signing in, signing up and asking for a new password.
 
-use leptos::prelude::*;
+use leptos::{html, prelude::*};
 
-use super::{Account, import_saved, panel::Panel};
-use crate::{api, i18n::Locale, storage::SavedLink};
+use super::{
+    Account, import_saved,
+    menu::focus_corner,
+    panel::{Message, Panel},
+};
+use crate::{
+    api::{self, Failure},
+    i18n::Locale,
+    icon::{Glyph, Icon},
+    storage::SavedLink,
+};
 
 /// Which form the dialog is showing. Two modes rather than two dialogs: the
 /// fields are identical and the only difference is where the submit goes.
@@ -13,19 +22,12 @@ pub enum Mode {
     SignUp,
 }
 
-/// What the account dialog is doing right now.
-///
-/// Signing up used to end with a session, so the dialog only ever had one screen.
-/// Now it ends with a message in an inbox, and the screens after that — "check
-/// your inbox", "forgot my password", "a link is on its way" — are states of the
-/// same dialog rather than dialogs of their own. They share the panel, the veil
-/// and the close button, and none of them is worth its own component.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
     /// The credentials form, in whichever `Mode` is selected.
     Form,
-    /// After a signup. Deliberately says a message was sent, never that an
-    /// account was created — the server answers the same either way.
+    /// After a signup. Says a message was sent, never that an account was
+    /// created: the server answers the same either way.
     Sent,
     /// The address-only form behind "forgot your password".
     Forgot,
@@ -33,459 +35,545 @@ enum Stage {
     ForgotSent,
 }
 
-/// The two fields, extracted so the dialog stays readable.
-///
-/// Identical between signing in and signing up — only `autocomplete` differs,
-/// and that difference is what tells a password manager whether to offer to save
-/// or to fill.
-#[component]
-fn CredentialsFields(
+/// Why the last attempt did not go through, kept unworded so that the message
+/// follows the language.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Problem {
+    Mismatch,
+    Call(Failure),
+}
+
+impl Problem {
+    fn text(&self, locale: Locale) -> String {
+        match self {
+            Self::Mismatch => locale.strings().password_mismatch.to_owned(),
+            Self::Call(failure) => locale.failure(failure),
+        }
+    }
+
+    fn blames_credentials(&self) -> bool {
+        matches!(
+            self,
+            Self::Call(Failure::Refused { kind, .. }) if kind.ends_with("/invalid-credentials")
+        )
+    }
+}
+
+const fn password_description(hint: bool, error: bool) -> Option<&'static str> {
+    match (hint, error) {
+        (true, true) => Some("account-password-hint account-error"),
+        (true, false) => Some("account-password-hint"),
+        (false, true) => Some("account-error"),
+        (false, false) => None,
+    }
+}
+
+/// What every stage of the dialog reads and writes.
+#[derive(Clone, Copy)]
+struct Flow {
     locale: Signal<Locale>,
+    stage: RwSignal<Stage>,
     mode: RwSignal<Mode>,
-    email: ReadSignal<String>,
-    set_email: WriteSignal<String>,
-    password: ReadSignal<String>,
-    set_password: WriteSignal<String>,
-    confirm: ReadSignal<String>,
-    set_confirm: WriteSignal<String>,
-) -> impl IntoView {
-    view! {
-        <label class="field" for="account-email">
-            <span class="field-label">{move || locale.get().strings().email_label}</span>
-            <input
-                id="account-email"
-                // `name` as well as `autocomplete`: password managers fall back to
-                // matching on it, and several will not offer to fill a field that
-                // has none.
-                name="username"
-                class="field-input"
-                type="email"
-                required
-                // `username`, not `email`. The spec reserves `email` for an
-                // address that is merely an address; the field that identifies
-                // the account is `username`, and it is what a manager pairs with
-                // the password to store one credential instead of two orphans.
-                autocomplete="username"
-                // Gets the @ keyboard on a phone without changing validation.
-                inputmode="email"
-                autocapitalize="none"
-                spellcheck="false"
-                autofocus
-                prop:value=email
-                on:input:target=move |ev| set_email.set(ev.target().value())
-            />
-        </label>
+    email: RwSignal<String>,
+    password: RwSignal<String>,
+    confirm: RwSignal<String>,
+    problem: RwSignal<Option<Problem>>,
+    resent: RwSignal<bool>,
+    turn: StoredValue<u32>,
+}
 
-        <label class="field" for="account-password">
-            <span class="field-label">{move || locale.get().strings().password_label}</span>
-            <input
-                id="account-password"
-                name="password"
-                class="field-input"
-                type="password"
-                required
-                minlength="12"
-                // The one difference between the two modes, and it is what tells
-                // the manager whether to offer to fill an existing secret or to
-                // generate and save a new one.
-                autocomplete=move || match mode.get() {
-                    Mode::SignIn => "current-password",
-                    Mode::SignUp => "new-password",
+impl Flow {
+    fn new(locale: Signal<Locale>) -> Self {
+        Self {
+            locale,
+            stage: RwSignal::new(Stage::Form),
+            mode: RwSignal::new(Mode::SignIn),
+            email: RwSignal::new(String::new()),
+            password: RwSignal::new(String::new()),
+            confirm: RwSignal::new(String::new()),
+            problem: RwSignal::new(None),
+            resent: RwSignal::new(false),
+            turn: StoredValue::new(0),
+        }
+    }
+
+    /// The outcome of one attempt must not follow to another form. The number
+    /// tells a late answer, through [`Self::is_at`], that the person moved on.
+    fn clear(self) -> u32 {
+        self.problem.set(None);
+        self.resent.set(false);
+        self.turn.update_value(|turn| *turn = turn.wrapping_add(1));
+        self.turn.get_value()
+    }
+
+    fn is_at(self, turn: u32) -> bool {
+        self.turn.get_value() == turn
+    }
+
+    /// Shows how the attempt made at `turn` ended, unless the person moved on.
+    fn settle<T>(self, turn: u32, answer: Result<T, Failure>, done: impl FnOnce()) {
+        if !self.is_at(turn) {
+            return;
+        }
+        match answer {
+            Ok(_) => done(),
+            Err(failure) => self.problem.set(Some(Problem::Call(failure))),
+        }
+    }
+
+    fn go(self, stage: Stage) {
+        self.clear();
+        self.stage.set(stage);
+    }
+
+    fn creating(self) -> bool {
+        self.mode.get() == Mode::SignUp
+    }
+
+    fn rejected(self) -> bool {
+        self.problem
+            .with(|problem| problem.as_ref().is_some_and(Problem::blames_credentials))
+    }
+
+    fn mismatched(self) -> bool {
+        self.problem
+            .with(|problem| matches!(problem, Some(Problem::Mismatch)))
+    }
+
+    fn title(self) -> String {
+        let strings = self.locale.get().strings();
+
+        match self.stage.get() {
+            Stage::Sent => strings.check_inbox_title,
+            Stage::Forgot | Stage::ForgotSent => strings.forgot_title,
+            Stage::Form if self.mode.get() == Mode::SignIn => strings.sign_in,
+            Stage::Form => strings.sign_up,
+        }
+        .to_owned()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Requests {
+    submit: Action<(), ()>,
+    resend: Action<(), ()>,
+    forgot: Action<(), ()>,
+}
+
+fn submit_action(
+    flow: Flow,
+    account: Account,
+    saved: RwSignal<Vec<SavedLink>>,
+    frame: NodeRef<html::Dialog>,
+) -> Action<(), ()> {
+    Action::new_local(move |(): &()| {
+        let email = flow.email.get_untracked();
+        let password = flow.password.get_untracked();
+        let creating = flow.mode.get_untracked() == Mode::SignUp;
+        // Checked here rather than on the server: the typo is this browser's
+        // business, and a second copy of the password would be one more place
+        // for it to be logged.
+        let mismatch = creating && password != flow.confirm.get_untracked();
+        let turn = flow.clear();
+
+        async move {
+            if mismatch {
+                flow.problem.set(Some(Problem::Mismatch));
+            } else if creating {
+                // Answers the same for a new address and a taken one, so the
+                // next screen must not be more specific than that.
+                flow.settle(turn, api::signup(email, password).await, || {
+                    flow.password.set(String::new());
+                    flow.confirm.set(String::new());
+                    flow.stage.set(Stage::Sent);
+                });
+            } else {
+                match api::login(email, password).await {
+                    // Whatever is on screen by now, the browser holds the session.
+                    Ok(response) => {
+                        account.enter(response);
+                        if let Some(dialog) = frame.get_untracked() {
+                            dialog.close();
+                        }
+                        focus_corner();
+                        import_saved(account, saved).await;
+                    }
+                    Err(failure) if flow.is_at(turn) => {
+                        flow.problem.set(Some(Problem::Call(failure)));
+                    }
+                    Err(_) => {}
                 }
-                prop:value=password
-                on:input:target=move |ev| set_password.set(ev.target().value())
-            />
-            <Show when=move || mode.get() == Mode::SignUp>
-                <span class="field-hint">
-                    {move || locale.get().strings().password_hint}
-                </span>
-            </Show>
-        </label>
+            }
+        }
+    })
+}
 
-        // Signup only. On the login form a second field would be asking someone
-        // to type a password they are trying to recall — twice.
-        <Show when=move || mode.get() == Mode::SignUp>
-            <label class="field" for="account-password-confirm">
-                <span class="field-label">
-                    {move || locale.get().strings().password_confirm_label}
-                </span>
-                <input
-                    id="account-password-confirm"
-                    name="confirm_password"
-                    class="field-input"
-                    type="password"
-                    required
-                    // Same token as the field above, so a manager recognises the
-                    // pair and fills both rather than offering to save two
-                    // different secrets for one account.
-                    autocomplete="new-password"
-                    prop:value=confirm
-                    on:input:target=move |ev| set_confirm.set(ev.target().value())
-                />
-            </label>
+/// The server answers a known and an unknown address alike, so reporting a
+/// failed request leaks nothing. Swallowing it showed "on its way" after a 429,
+/// with nothing sent.
+fn resend_action(flow: Flow) -> Action<(), ()> {
+    Action::new_local(move |(): &()| {
+        let email = flow.email.get_untracked();
+        let turn = flow.clear();
+
+        async move {
+            flow.settle(turn, api::resend_verification(email).await, || {
+                flow.resent.set(true);
+            });
+        }
+    })
+}
+
+fn forgot_action(flow: Flow) -> Action<(), ()> {
+    Action::new_local(move |(): &()| {
+        let email = flow.email.get_untracked();
+        let turn = flow.clear();
+
+        async move {
+            flow.settle(turn, api::forgot_password(email).await, || {
+                flow.stage.set(Stage::ForgotSent);
+            });
+        }
+    })
+}
+
+#[component]
+fn Feedback(flow: Flow) -> impl IntoView {
+    view! {
+        {move || {
+            flow.problem
+                .get()
+                .map(|problem| {
+                    view! {
+                        <p id="account-error" class="form-error" role="alert">
+                            <Icon glyph=Glyph::Alert />
+                            <span>{move || problem.text(flow.locale.get())}</span>
+                        </p>
+                    }
+                })
+        }}
+        <Show when=move || flow.resent.get()>
+            <p class="notice" role="status">
+                {move || flow.locale.get().strings().resend_sent}
+            </p>
         </Show>
     }
 }
 
-/// Submit plus the link that switches between the two modes.
-///
-/// Switching clears the error: a message about the wrong password makes no sense
-/// once the form has become a signup, and leaving it there reads as a failure
-/// that just happened.
 #[component]
-fn DialogActions(
-    locale: Signal<Locale>,
-    mode: RwSignal<Mode>,
-    error: RwSignal<Option<String>>,
-    pending: Signal<bool>,
-) -> impl IntoView {
+fn EmailField(flow: Flow, field: NodeRef<html::Input>) -> impl IntoView {
     view! {
-        <div class="panel-foot">
-            <button class="btn" type="submit" disabled=move || pending.get()>
-                {move || {
-                    let strings = locale.get().strings();
-                    if pending.get() {
-                        strings.working
-                    } else if mode.get() == Mode::SignIn {
-                        strings.sign_in
-                    } else {
-                        strings.sign_up
-                    }
-                }}
-            </button>
+        <div class="field">
+            <label class="field__label" for="account-email">
+                {move || flow.locale.get().strings().email_label}
+            </label>
+            <input
+                id="account-email"
+                // Several password managers will not fill a field with no name.
+                name="username"
+                class="input"
+                type="email"
+                required
+                // `username`, not `email`: it is what a manager pairs with the
+                // password to store one credential instead of two orphans.
+                autocomplete="username"
+                inputmode="email"
+                autocapitalize="none"
+                spellcheck="false"
+                autofocus
+                aria-invalid=move || flow.rejected().to_string()
+                aria-describedby=move || flow.rejected().then_some("account-error")
+                node_ref=field
+                prop:value=move || flow.email.get()
+                on:input:target=move |ev| flow.email.set(ev.target().value())
+            />
+        </div>
+    }
+}
 
-            <button
-                class="btn--link"
-                type="button"
-                on:click=move |_| {
-                    error.set(None);
-                    mode
-                        .set(if mode.get() == Mode::SignIn { Mode::SignUp } else { Mode::SignIn });
+#[component]
+fn PasswordFields(flow: Flow) -> impl IntoView {
+    view! {
+        <div class="field">
+            <label class="field__label" for="account-password">
+                {move || flow.locale.get().strings().password_label}
+            </label>
+            <input
+                id="account-password"
+                name="password"
+                class="input"
+                type="password"
+                required
+                minlength="12"
+                autocomplete=move || match flow.mode.get() {
+                    Mode::SignIn => "current-password",
+                    Mode::SignUp => "new-password",
                 }
-            >
-                {move || {
-                    let strings = locale.get().strings();
-                    if mode.get() == Mode::SignIn { strings.no_account } else { strings.have_account }
-                }}
-            </button>
+                aria-invalid=move || flow.rejected().to_string()
+                aria-describedby=move || password_description(flow.creating(), flow.rejected())
+                prop:value=move || flow.password.get()
+                on:input:target=move |ev| flow.password.set(ev.target().value())
+            />
+            <Show when=move || flow.creating()>
+                <span id="account-password-hint" class="field__hint">
+                    {move || flow.locale.get().strings().password_hint}
+                </span>
+            </Show>
         </div>
+
+        <Show when=move || flow.creating()>
+            <div class="field">
+                <label class="field__label" for="account-password-confirm">
+                    {move || flow.locale.get().strings().password_confirm_label}
+                </label>
+                <input
+                    id="account-password-confirm"
+                    name="confirm_password"
+                    class="input"
+                    type="password"
+                    required
+                    // Same token as the field above, so a manager fills both
+                    // instead of saving two secrets for one account.
+                    autocomplete="new-password"
+                    aria-invalid=move || flow.mismatched().to_string()
+                    aria-describedby=move || flow.mismatched().then_some("account-error")
+                    prop:value=move || flow.confirm.get()
+                    on:input:target=move |ev| flow.confirm.set(ev.target().value())
+                />
+            </div>
+        </Show>
     }
 }
 
-/// "We sent a message to this address."
-///
-/// Reached two ways: right after a signup, and after a sign-in refused because
-/// the address was never confirmed. The second route is the one that matters —
-/// without it, anyone who lost the first message had a 403 and nowhere to go.
 #[component]
-fn SentPanel(
-    locale: Signal<Locale>,
-    email: ReadSignal<String>,
-    note: RwSignal<Option<&'static str>>,
-    error: RwSignal<Option<String>>,
-    resend: Callback<()>,
-    back: Callback<()>,
+fn ResendButton(
+    flow: Flow,
+    resend: Action<(), ()>,
+    class: &'static str,
+    /// The address input, where one is on screen.
+    #[prop(optional)]
+    field: NodeRef<html::Input>,
 ) -> impl IntoView {
-    view! {
-        <div class="panel-body">
-            <p class="note">{move || locale.get().strings().check_inbox_body}</p>
-            <p class="secret-value">{move || email.get()}</p>
+    let pending = resend.pending();
 
-            <Show when=move || note.get().is_some()>
-                <p class="status" role="status">
-                    {move || locale.get().strings().resend_sent}
-                </p>
-            </Show>
-            <Show when=move || error.get().is_some()>
-                <p class="status status--error" role="alert">
-                    {move || error.get()}
-                </p>
-            </Show>
-        </div>
-        <div class="panel-foot">
-            <button class="btn--link" type="button" on:click=move |_| resend.run(())>
-                {move || locale.get().strings().resend}
-            </button>
-            <button class="btn--link" type="button" on:click=move |_| back.run(())>
-                {move || locale.get().strings().back_to_sign_in}
-            </button>
-        </div>
-    }
-}
-
-/// The address-only form behind "forgot your password".
-#[component]
-fn ForgotPanel(
-    locale: Signal<Locale>,
-    email: ReadSignal<String>,
-    set_email: WriteSignal<String>,
-    error: RwSignal<Option<String>>,
-    submit: Callback<()>,
-    back: Callback<()>,
-) -> impl IntoView {
     view! {
-        <form
-            method="post"
-            action="/v1/forgot-password"
-            on:submit=move |ev| {
-                ev.prevent_default();
-                submit.run(());
+        <button
+            class=class
+            type="button"
+            disabled=move || pending.get()
+            on:click=move |_| {
+                // This button skips the form's validation, and the server
+                // answers an empty address with the same success.
+                if field.get_untracked().is_none_or(|input| input.report_validity()) {
+                    resend.dispatch(());
+                }
             }
         >
-            <div class="panel-body">
-                <div class="stack">
-                    <p class="note">{move || locale.get().strings().forgot_body}</p>
+            {move || {
+                let strings = flow.locale.get().strings();
+                if pending.get() { strings.working } else { strings.resend }
+            }}
+        </button>
+    }
+}
 
-                    <Show when=move || error.get().is_some()>
-                        <p class="status status--error" role="alert">
-                            {move || error.get()}
-                        </p>
-                    </Show>
-
-                    <label class="field" for="forgot-email">
-                        <span class="field-label">
-                            {move || locale.get().strings().email_label}
-                        </span>
-                        <input
-                            id="forgot-email"
-                            class="field-input"
-                            type="email"
-                            name="email"
-                            autocomplete="email"
-                            required
-                            prop:value=move || email.get()
-                            on:input=move |ev| set_email.set(event_target_value(&ev))
-                        />
-                    </label>
-                </div>
-            </div>
-            <div class="panel-foot">
-                <button class="btn" type="submit">
-                    {move || locale.get().strings().forgot_send}
+#[component]
+fn CredentialsLinks(
+    flow: Flow,
+    resend: Action<(), ()>,
+    field: NodeRef<html::Input>,
+) -> impl IntoView {
+    view! {
+        <div class="dialog__links">
+            // The resend is offered whatever happened. Showing it only for an
+            // unconfirmed address would put back the oracle the API gave up: the
+            // button appearing would mean the address has an account.
+            <Show when=move || flow.mode.get() == Mode::SignIn>
+                <button class="text-link" type="button" on:click=move |_| flow.go(Stage::Forgot)>
+                    {move || flow.locale.get().strings().forgot_password}
                 </button>
-                <button class="btn--link" type="button" on:click=move |_| back.run(())>
-                    {move || locale.get().strings().back_to_sign_in}
+                <p class="dialog__switch">
+                    <span>{move || flow.locale.get().strings().resend_hint}</span>
+                    <ResendButton flow=flow resend=resend class="text-link" field=field />
+                </p>
+            </Show>
+            <p class="dialog__switch">
+                <span>
+                    {move || {
+                        let strings = flow.locale.get().strings();
+                        if flow.creating() { strings.have_account } else { strings.no_account }
+                    }}
+                </span>
+                <button
+                    class="text-link"
+                    type="button"
+                    on:click=move |_| {
+                        flow.clear();
+                        flow.mode
+                            .update(|mode| {
+                                *mode = match *mode {
+                                    Mode::SignIn => Mode::SignUp,
+                                    Mode::SignUp => Mode::SignIn,
+                                };
+                            });
+                    }
+                >
+                    {move || {
+                        let strings = flow.locale.get().strings();
+                        if flow.creating() { strings.sign_in } else { strings.sign_up }
+                    }}
                 </button>
-            </div>
-        </form>
+            </p>
+        </div>
     }
 }
 
 /// The credentials form, in whichever mode is selected.
 #[component]
-fn CredentialsPanel(
-    locale: Signal<Locale>,
-    mode: RwSignal<Mode>,
-    email: ReadSignal<String>,
-    set_email: WriteSignal<String>,
-    password: ReadSignal<String>,
-    set_password: WriteSignal<String>,
-    confirm: ReadSignal<String>,
-    set_confirm: WriteSignal<String>,
-    error: RwSignal<Option<String>>,
-    note: RwSignal<Option<&'static str>>,
-    pending: Signal<bool>,
-    submit: Callback<()>,
-    forgot: Callback<()>,
-    resend: Callback<()>,
-) -> impl IntoView {
+fn CredentialsPanel(flow: Flow, requests: Requests) -> impl IntoView {
+    let field = NodeRef::<html::Input>::new();
+    field.on_load(|input| {
+        let _outcome = input.focus();
+    });
+    let pending = requests.submit.pending();
+
     view! {
         <form
-            // Declared even though the submit is intercepted. Password managers
-            // look for a form that posts somewhere before they offer to save a
-            // credential — a form with neither method nor action reads as a
-            // widget, not a login. The path is the real endpoint, so if scripting
-            // ever fails the browser posts to something that exists.
+            class="dialog__form"
+            // Declared although the submit is intercepted: password managers
+            // look for a form that posts somewhere before offering to save.
             method="post"
-            action=move || match mode.get() {
+            action=move || match flow.mode.get() {
                 Mode::SignIn => "/v1/login",
                 Mode::SignUp => "/v1/signup",
             }
             on:submit=move |ev| {
                 ev.prevent_default();
-                submit.run(());
+                requests.submit.dispatch(());
             }
         >
-            <div class="panel-body">
-                <div class="stack">
-                    <CredentialsFields
-                        locale=locale
-                        mode=mode
-                        email=email
-                        set_email=set_email
-                        password=password
-                        set_password=set_password
-                        confirm=confirm
-                        set_confirm=set_confirm
-                    />
-
-                    <Show when=move || error.get().is_some()>
-                        <p class="status status--error" role="alert">
-                            {move || error.get()}
-                        </p>
-                    </Show>
-                    <Show when=move || note.get().is_some()>
-                        <p class="status" role="status">
-                            {move || locale.get().strings().resend_sent}
-                        </p>
-                    </Show>
-
-                    // Only on sign-in: offering these while someone is creating an
-                    // account answers questions they have not asked.
-                    //
-                    // The resend is offered **unconditionally**, not in reaction to
-                    // a failed sign-in. Showing it only for an unconfirmed address
-                    // would put the oracle back in the interface after the API gave
-                    // it up: the button appearing would mean "this address has an
-                    // account, and it is unconfirmed".
-                    <Show when=move || mode.get() == Mode::SignIn>
-                        <button class="btn--link" type="button" on:click=move |_| forgot.run(())>
-                            {move || locale.get().strings().forgot_password}
-                        </button>
-                        <button class="btn--link" type="button" on:click=move |_| resend.run(())>
-                            {move || locale.get().strings().resend_hint}
-                        </button>
-                    </Show>
-                </div>
-            </div>
-
-            <DialogActions locale=locale mode=mode error=error pending=pending />
+            <EmailField flow=flow field=field />
+            <PasswordFields flow=flow />
+            <Feedback flow=flow />
+            <button class="btn btn--accent btn--full" type="submit" disabled=move || pending.get()>
+                {move || {
+                    let strings = flow.locale.get().strings();
+                    if pending.get() {
+                        strings.working
+                    } else if flow.creating() {
+                        strings.sign_up
+                    } else {
+                        strings.sign_in
+                    }
+                }}
+            </button>
         </form>
+        <CredentialsLinks flow=flow resend=requests.resend field=field />
     }
 }
 
-/// Everything the four stages need, so the branch can move out of the component.
-#[derive(Clone, Copy)]
-struct Screen {
-    locale: Signal<Locale>,
-    stage: RwSignal<Stage>,
-    mode: RwSignal<Mode>,
-    note: RwSignal<Option<&'static str>>,
-    error: RwSignal<Option<String>>,
-    email: ReadSignal<String>,
-    set_email: WriteSignal<String>,
-    password: ReadSignal<String>,
-    set_password: WriteSignal<String>,
-    confirm: ReadSignal<String>,
-    set_confirm: WriteSignal<String>,
-    pending: Signal<bool>,
-    submit: Callback<()>,
-    resend: Callback<()>,
-    forgot: Callback<()>,
-    to_sign_in: Callback<()>,
-}
-
-/// Which of the four panels is on screen.
-fn stage_view(screen: &Screen) -> AnyView {
-    let Screen {
-        locale,
-        stage,
-        mode,
-        note,
-        error,
-        email,
-        set_email,
-        password,
-        set_password,
-        confirm,
-        set_confirm,
-        pending,
-        submit,
-        resend,
-        forgot,
-        to_sign_in,
-    } = *screen;
-
-    match stage.get() {
-        Stage::Sent => view! {
-            <SentPanel
-                locale=locale
-                email=email
-                note=note
-                error=error
-                resend=resend
-                back=to_sign_in
-            />
-        }
-        .into_any(),
-        Stage::ForgotSent => view! { <ForgotSentPanel locale=locale back=to_sign_in /> }.into_any(),
-        Stage::Forgot => view! {
-            <ForgotPanel
-                locale=locale
-                email=email
-                set_email=set_email
-                error=error
-                submit=forgot
-                back=to_sign_in
-            />
-        }
-        .into_any(),
-        Stage::Form => view! {
-            <CredentialsPanel
-                locale=locale
-                mode=mode
-                email=email
-                set_email=set_email
-                password=password
-                set_password=set_password
-                confirm=confirm
-                set_confirm=set_confirm
-                error=error
-                note=note
-                pending=pending
-                submit=submit
-                forgot=Callback::new(move |()| {
-                    error.set(None);
-                    stage.set(Stage::Forgot);
-                })
-                resend=resend
-            />
-        }
-        .into_any(),
-    }
-}
-
-/// The dialog's heading, which is the one thing that varies across all four
-/// stages. Out of line so the component body reads as four branches rather than
-/// four branches plus a fifth match.
-fn dialog_title(locale: Signal<Locale>, stage: RwSignal<Stage>, mode: RwSignal<Mode>) -> String {
-    let strings = locale.get().strings();
-
-    match stage.get() {
-        Stage::Sent => strings.check_inbox_title.to_owned(),
-        Stage::Forgot | Stage::ForgotSent => strings.forgot_title.to_owned(),
-        Stage::Form if mode.get() == Mode::SignIn => strings.sign_in.to_owned(),
-        Stage::Form => strings.sign_up.to_owned(),
-    }
-}
-
-/// "If that address has an account, a link is on its way."
-///
-/// The wording stays conditional whatever happens, so reaching this screen says
-/// nothing about the address — which is the only reason it can be shown at all.
 #[component]
-fn ForgotSentPanel(locale: Signal<Locale>, back: Callback<()>) -> impl IntoView {
+fn BackToSignIn(flow: Flow) -> impl IntoView {
     view! {
-        <div class="panel-body">
-            <p class="note">{move || locale.get().strings().forgot_sent}</p>
-        </div>
-        <div class="panel-foot">
-            <button class="btn--link" type="button" on:click=move |_| back.run(())>
-                {move || locale.get().strings().back_to_sign_in}
+        <div class="dialog__links">
+            <button
+                class="text-link"
+                type="button"
+                on:click=move |_| {
+                    flow.mode.set(Mode::SignIn);
+                    flow.go(Stage::Form);
+                }
+            >
+                {move || flow.locale.get().strings().back_to_sign_in}
             </button>
         </div>
     }
 }
 
-/// The three requests the dialog can make, built together.
-///
-/// Extracted from the component because the body had grown past what anyone
-/// reads in one pass — and because these three share every signal they touch, so
-/// they belong next to each other rather than interleaved with markup.
-struct Requests {
-    submit: Action<(), ()>,
-    resend: Action<(), ()>,
-    forgot: Action<(), ()>,
+/// Reached after a signup, with the address it was sent to.
+#[component]
+fn SentPanel(flow: Flow, resend: Action<(), ()>) -> impl IntoView {
+    view! {
+        <div class="dialog__form">
+            <Message text=Signal::derive(move || {
+                flow.locale.get().strings().check_inbox_body.to_owned()
+            }) />
+            <p class="dialog__address">{move || flow.email.get()}</p>
+            <Feedback flow=flow />
+            <ResendButton flow=flow resend=resend class="btn btn--secondary btn--full" />
+        </div>
+        <BackToSignIn flow=flow />
+    }
+}
+
+#[component]
+fn ForgotPanel(flow: Flow, forgot: Action<(), ()>) -> impl IntoView {
+    let field = NodeRef::<html::Input>::new();
+    field.on_load(|input| {
+        let _outcome = input.focus();
+    });
+    let pending = forgot.pending();
+
+    view! {
+        <form
+            class="dialog__form"
+            method="post"
+            action="/v1/forgot-password"
+            on:submit=move |ev| {
+                ev.prevent_default();
+                forgot.dispatch(());
+            }
+        >
+            <p class="dialog__text">{move || flow.locale.get().strings().forgot_body}</p>
+            <div class="field">
+                <label class="field__label" for="forgot-email">
+                    {move || flow.locale.get().strings().email_label}
+                </label>
+                <input
+                    id="forgot-email"
+                    class="input"
+                    type="email"
+                    name="email"
+                    autocomplete="email"
+                    required
+                    node_ref=field
+                    prop:value=move || flow.email.get()
+                    on:input:target=move |ev| flow.email.set(ev.target().value())
+                />
+            </div>
+            <Feedback flow=flow />
+            <button class="btn btn--accent btn--full" type="submit" disabled=move || pending.get()>
+                {move || {
+                    let strings = flow.locale.get().strings();
+                    if pending.get() { strings.working } else { strings.forgot_send }
+                }}
+            </button>
+        </form>
+        <BackToSignIn flow=flow />
+    }
+}
+
+/// The wording stays conditional whatever happened, so reaching this screen says
+/// nothing about the address.
+#[component]
+fn ForgotSentPanel(flow: Flow) -> impl IntoView {
+    view! {
+        <div class="dialog__form">
+            <Message text=Signal::derive(move || {
+                flow.locale.get().strings().forgot_sent.to_owned()
+            }) />
+        </div>
+        <BackToSignIn flow=flow />
+    }
+}
+
+fn stage_view(flow: Flow, requests: Requests) -> AnyView {
+    match flow.stage.get() {
+        Stage::Form => view! { <CredentialsPanel flow=flow requests=requests /> }.into_any(),
+        Stage::Sent => view! { <SentPanel flow=flow resend=requests.resend /> }.into_any(),
+        Stage::Forgot => view! { <ForgotPanel flow=flow forgot=requests.forgot /> }.into_any(),
+        Stage::ForgotSent => view! { <ForgotSentPanel flow=flow /> }.into_any(),
+    }
 }
 
 #[component]
@@ -495,227 +583,69 @@ pub fn AccountDialog(
     open: RwSignal<bool>,
     saved: RwSignal<Vec<SavedLink>>,
 ) -> impl IntoView {
-    let mode = RwSignal::new(Mode::SignIn);
-    let stage = RwSignal::new(Stage::Form);
-    let (email, set_email) = signal(String::new());
-    let (password, set_password) = signal(String::new());
-    let (confirm, set_confirm) = signal(String::new());
-    let error = RwSignal::new(Option::<String>::None);
-    let note = RwSignal::new(Option::<&'static str>::None);
+    let frame = NodeRef::<html::Dialog>::new();
+    let flow = Flow::new(locale);
+    let requests = Requests {
+        submit: submit_action(flow, account, saved, frame),
+        resend: resend_action(flow),
+        forgot: forgot_action(flow),
+    };
 
-    let Requests {
-        submit,
-        resend,
-        forgot,
-    } = requests(
-        account,
-        locale,
-        open,
-        saved,
-        stage,
-        mode,
-        note,
-        error,
-        email,
-        password,
-        confirm,
-        set_password,
-        set_confirm,
-    );
-
-    let pending = submit.pending();
-
-    // Leaving resets the dialog. Without this, closing on "check your inbox" and
-    // reopening lands back on that screen with no way to reach the form.
-    let dismiss = move || {
+    // Back to the form, or reopening would land on "check your inbox" again. The
+    // passwords go here and not right after signing in: a manager still deciding
+    // whether to offer to save reads the fields.
+    let dismiss = Callback::new(move |()| {
         open.set(false);
-        stage.set(Stage::Form);
-        error.set(None);
-        note.set(None);
-    };
-
-    let to_sign_in = Callback::new(move |()| {
-        error.set(None);
-        note.set(None);
-        mode.set(Mode::SignIn);
-        stage.set(Stage::Form);
+        flow.go(Stage::Form);
+        flow.password.set(String::new());
+        flow.confirm.set(String::new());
     });
-
-    let screen = Screen {
-        locale,
-        stage,
-        mode,
-        note,
-        error,
-        email,
-        set_email,
-        password,
-        set_password,
-        confirm,
-        set_confirm,
-        pending: Signal::derive(move || pending.get()),
-        submit: Callback::new(move |()| {
-            submit.dispatch(());
-        }),
-        resend: Callback::new(move |()| {
-            resend.dispatch(());
-        }),
-        forgot: Callback::new(move |()| {
-            forgot.dispatch(());
-        }),
-        to_sign_in,
-    };
 
     view! {
         <Show when=move || open.get()>
             <Panel
-                eyebrow=Signal::derive(move || locale.get().strings().account_dialog.to_owned())
-                title=Signal::derive(move || dialog_title(locale, stage, mode))
+                title=Signal::derive(move || flow.title())
                 close_label=Signal::derive(move || locale.get().strings().close.to_owned())
-                close=Callback::new(move |()| dismiss())
+                close=dismiss
+                frame=frame
             >
-                {move || stage_view(&screen)}
+                {move || stage_view(flow, requests)}
             </Panel>
         </Show>
     }
 }
 
-/// Built outside the component for the reason above. Every argument is a signal,
-/// so this is plumbing rather than state — the state still lives in the dialog.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "every one is a signal the three actions share; grouping them into a \
-              struct would be the same list with an extra name in front of it"
-)]
-fn requests(
-    account: Account,
-    locale: Signal<Locale>,
-    open: RwSignal<bool>,
-    saved: RwSignal<Vec<SavedLink>>,
-    stage: RwSignal<Stage>,
-    mode: RwSignal<Mode>,
-    note: RwSignal<Option<&'static str>>,
-    error: RwSignal<Option<String>>,
-    email: ReadSignal<String>,
-    password: ReadSignal<String>,
-    confirm: ReadSignal<String>,
-    set_password: WriteSignal<String>,
-    set_confirm: WriteSignal<String>,
-) -> Requests {
-    let submit = Action::new_local(move |(): &()| {
-        let email = email.get();
-        let password = password.get();
-        let mode = mode.get();
+#[cfg(test)]
+mod tests {
+    use super::{Problem, password_description};
+    use crate::api::Failure;
 
-        // Checked here rather than on the server: the mismatch is a typo in this
-        // browser, and the server has no business receiving a second copy of a
-        // password to compare — it would be one more place the secret travels
-        // and appears in a body that could be logged.
-        let mismatch = mode == Mode::SignUp && password != confirm.get();
+    fn refused(kind: &str) -> Problem {
+        Problem::Call(Failure::Refused {
+            kind: kind.to_owned(),
+            message: String::new(),
+        })
+    }
 
-        async move {
-            if mismatch {
-                error.set(Some(
-                    locale
-                        .get_untracked()
-                        .strings()
-                        .password_mismatch
-                        .to_owned(),
-                ));
-                return;
-            }
+    #[test]
+    fn only_bad_credentials_mark_the_fields() {
+        assert!(refused("https://oxid.uk/problems/invalid-credentials").blames_credentials());
+        assert!(!refused("https://oxid.uk/problems/invalid-input").blames_credentials());
+        assert!(!Problem::Call(Failure::TooMany).blames_credentials());
+        assert!(!Problem::Mismatch.blames_credentials());
+    }
 
-            if mode == Mode::SignUp {
-                // Signing up no longer signs anyone in: there is no session to
-                // take, and the address is unconfirmed. What comes back is only
-                // an acknowledgement that a message was sent — and the front end
-                // must not try to be more specific, because the server
-                // deliberately answers the same for an address that already has
-                // an account.
-                match api::signup(email, password).await {
-                    Ok(_) => {
-                        error.set(None);
-                        note.set(None);
-                        set_password.set(String::new());
-                        set_confirm.set(String::new());
-                        stage.set(Stage::Sent);
-                    }
-                    Err(message) => error.set(Some(message)),
-                }
-                return;
-            }
-
-            match api::login(email, password).await {
-                Ok(response) => {
-                    error.set(None);
-                    account.user.set(Some(Some(response.id)));
-                    open.set(false);
-                    // Cleared, but only after the submit event has been and gone
-                    // — a manager that has not yet decided whether to offer to
-                    // save reads the fields, and emptying them too early makes
-                    // the prompt disappear.
-                    set_password.set(String::new());
-                    set_confirm.set(String::new());
-
-                    // The saved-links import used to run on signup, which is
-                    // where a fresh account appeared. It now runs at sign-in,
-                    // which is the first moment an account exists to import
-                    // into — and it clears the browser list on success, so this
-                    // does not repeat on every visit.
-                    import_saved(account, saved).await;
-                }
-                // Deliberately just a message. A sign-in that fails because the
-                // address was never confirmed answers the same 401 as a wrong
-                // password — telling them apart is the enumeration oracle this
-                // flow gives up a 409 to close. The way out for someone who
-                // never confirmed is the resend link below, which is offered
-                // unconditionally so the offer itself says nothing either.
-                Err(message) => error.set(Some(message)),
-            }
-        }
-    });
-
-    // **The transport result is not the address result, and conflating them was a
-    // bug.** The server already answers an identical 204 for a known and an
-    // unknown address, so the anonymity lives entirely there; nothing is leaked by
-    // admitting the request never arrived. Swallowing it only meant a 429 from the
-    // e-mail rate limit — one per second, burst of three, so the fourth click —
-    // showed "on its way" while nothing was sent.
-    let resend = Action::new_local(move |(): &()| {
-        let address = email.get();
-        async move {
-            match api::resend_verification(address).await {
-                Ok(()) => {
-                    error.set(None);
-                    note.set(Some("resend_sent"));
-                }
-                Err(message) => {
-                    note.set(None);
-                    error.set(Some(message));
-                }
-            }
-        }
-    });
-
-    let forgot = Action::new_local(move |(): &()| {
-        let address = email.get();
-        async move {
-            match api::forgot_password(address).await {
-                Ok(()) => {
-                    error.set(None);
-                    // The wording on that screen stays conditional — "if that
-                    // address has an account" — so reaching it still says nothing
-                    // about the address.
-                    stage.set(Stage::ForgotSent);
-                }
-                Err(message) => error.set(Some(message)),
-            }
-        }
-    });
-
-    Requests {
-        submit,
-        resend,
-        forgot,
+    #[test]
+    fn the_password_is_described_by_what_is_on_screen() {
+        assert_eq!(password_description(false, false), None);
+        assert_eq!(password_description(false, true), Some("account-error"));
+        assert_eq!(
+            password_description(true, false),
+            Some("account-password-hint")
+        );
+        assert_eq!(
+            password_description(true, true),
+            Some("account-password-hint account-error")
+        );
     }
 }

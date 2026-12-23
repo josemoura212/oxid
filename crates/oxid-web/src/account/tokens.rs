@@ -1,213 +1,401 @@
 //! API tokens: creating, listing and revoking them.
 
-use leptos::prelude::*;
+use leptos::{html, prelude::*, task::spawn_local};
 use oxid_shared::{ApiTokenSummary, MAX_TOKEN_NAME_LEN};
 
-use super::{chart::day_label, panel::Panel};
-use crate::{api, app::copy_to_clipboard, i18n::Locale};
+use super::{
+    Account,
+    chart::day_label,
+    domains::{Announcement, Announcer, ConfirmRemove, ErrorLine, LoadFailure},
+    shelf::ShelfHead,
+};
+use crate::{
+    api::{self, Failure},
+    clipboard::CopyButton,
+    i18n::{Locale, Strings},
+};
 
-/// Minting, listing and revoking the account's API tokens.
-///
-/// The secret lives in a signal here and nowhere else — not in the list, not in
-/// storage. Closing the dialog drops it, which mirrors the server: it kept a
-/// digest and cannot produce the token again either. That is why the warning
-/// beside it is a sentence and not a hint.
 #[component]
-pub(super) fn TokensDialog(open: RwSignal<bool>, locale: Signal<Locale>) -> impl IntoView {
+pub(super) fn Tokens(account: Account, locale: Signal<Locale>) -> impl IntoView {
+    let announcer = Announcer::new();
     let tokens = RwSignal::new(Vec::<ApiTokenSummary>::new());
-    let failed = RwSignal::new(false);
-    let name = RwSignal::new(String::new());
-    // The freshly minted secret, shown once. Cleared when the dialog closes.
-    let secret = RwSignal::new(None::<String>);
-    let copied = RwSignal::new(false);
-
-    let reload = Action::new_local(move |(): &()| async move {
-        match api::list_tokens().await {
-            Ok(list) => {
-                tokens.set(list);
-                failed.set(false);
-            }
-            Err(error) => {
-                leptos::logging::warn!("could not load tokens: {error}");
-                failed.set(true);
-            }
+    // `None` while the first answer is on its way.
+    let loaded = RwSignal::new(None::<Result<(), Failure>>);
+    let load = Action::new_local(move |(): &()| async move {
+        let Some(answer) = account.ask(api::list_tokens()).await else {
+            return;
+        };
+        let answer = answer.map(|list| {
+            tokens.try_set(list);
+        });
+        let retried = loaded.try_with_untracked(|state| matches!(state, Some(Err(_))));
+        if retried == Some(true) && answer.is_ok() {
+            announcer.say(String::new(), |strings| strings.loaded);
         }
+        loaded.try_set(Some(answer));
     });
-
-    let create = Action::new_local(move |(): &()| {
-        let wanted = name.get().trim().to_owned();
-        async move {
-            if wanted.is_empty() {
-                return;
-            }
-
-            match api::create_token(wanted).await {
-                Ok(created) => {
-                    secret.set(Some(created.secret));
-                    copied.set(false);
-                    name.set(String::new());
-                    reload.dispatch(());
-                }
-                Err(error) => leptos::logging::warn!("could not create token: {error}"),
-            }
-        }
-    });
-
-    let revoke = Action::new_local(move |id: &i64| {
-        let id = *id;
-        async move {
-            match api::revoke_token(id).await {
-                Ok(()) => {
-                    reload.dispatch(());
-                }
-                Err(error) => leptos::logging::warn!("could not revoke token: {error}"),
-            }
-        }
-    });
-
-    Effect::new(move |_| {
-        if open.get() {
-            reload.dispatch(());
-        }
-    });
-
-    let pending = create.pending();
+    load.dispatch(());
 
     view! {
-        <Show when=move || open.get()>
-            <Panel
-                eyebrow=Signal::derive(move || locale.get().strings().account_dialog.to_owned())
-                title=Signal::derive(move || locale.get().strings().tokens_title.to_owned())
-                close_label=Signal::derive(move || locale.get().strings().close.to_owned())
-                close=Callback::new(move |()| {
-                    // Dropping the secret on close is the point, not tidiness:
-                    // leaving it on screen would make it look recoverable.
-                    secret.set(None);
-                    open.set(false);
-                })
-            >
-
-                {move || {
-                    secret
-                        .get()
-                        .map(|value| {
-                            let strings = locale.get().strings();
-                            // Two owners: the macro moves what it renders, so the
-                            // element and the click handler each need their own.
-                            let shown = value.clone();
-                            view! {
-                                <div class="secret" role="alert">
-                                    <div class="secret-row">
-                                        <code class="secret-value">{shown}</code>
-                                        <button
-                                            class="btn btn--quiet secret-copy"
-                                            type="button"
-                                            on:click=move |_| {
-                                                copy_to_clipboard(&value);
-                                                copied.set(true);
-                                            }
-                                        >
-                                            {move || {
-                                                let strings = locale.get().strings();
-                                                if copied.get() { strings.copied } else { strings.copy }
-                                            }}
-                                        </button>
-                                    </div>
-                                    <p class="secret-warning">{strings.tokens_secret_warning}</p>
-                                </div>
-                            }
+        <ShelfHead
+            account=account
+            locale=locale
+            title=Signal::derive(move || locale.get().strings().tokens_title.to_owned())
+            intro=Signal::derive(move || locale.get().strings().tokens_note.to_owned())
+        />
+        <Announcement announcer=announcer locale=locale />
+        {move || match loaded.get() {
+            None => {
+                view! {
+                    <p class="shelf-empty">{move || locale.get().strings().stats_loading}</p>
+                }
+                    .into_any()
+            }
+            Some(Err(failure)) => {
+                view! {
+                    <LoadFailure
+                        failure=failure
+                        locale=locale
+                        busy=load.pending()
+                        retry=Callback::new(move |()| {
+                            load.dispatch(());
                         })
-                }}
+                    />
+                }
+                    .into_any()
+            }
+            Some(Ok(())) => {
+                view! {
+                    <TokenList account=account tokens=tokens locale=locale announcer=announcer />
+                }
+                    .into_any()
+            }
+        }}
+    }
+}
 
-                <form
-                    class="panel-foot"
-                    on:submit=move |ev| {
-                        ev.prevent_default();
-                        create.dispatch(());
+#[component]
+fn TokenList(
+    account: Account,
+    tokens: RwSignal<Vec<ApiTokenSummary>>,
+    locale: Signal<Locale>,
+    announcer: Announcer,
+) -> impl IntoView {
+    view! {
+        <CreateToken account=account tokens=tokens locale=locale />
+        <Show when=move || tokens.with(Vec::is_empty)>
+            <p class="shelf-empty">{move || locale.get().strings().tokens_empty}</p>
+        </Show>
+        <ul class="domain-list">
+            <For each=move || tokens.get() key=|token| token.id let:token>
+                <TokenItem
+                    token=token
+                    account=account
+                    tokens=tokens
+                    locale=locale
+                    announcer=announcer
+                />
+            </For>
+        </ul>
+    }
+}
+
+/// The state of the form that mints a token.
+///
+/// The secret lives here and nowhere else, not in the list and not in storage.
+/// Leaving the screen drops it, which mirrors the server: it kept a digest and
+/// cannot produce the token again either.
+#[derive(Debug, Clone, Copy)]
+struct Mint {
+    name: RwSignal<String>,
+    pending: RwSignal<bool>,
+    failure: RwSignal<Option<Failure>>,
+    secret: RwSignal<Option<String>>,
+    input: NodeRef<html::Input>,
+    reveal: NodeRef<html::Div>,
+}
+
+impl Mint {
+    fn submit(self, account: Account, tokens: RwSignal<Vec<ApiTokenSummary>>) {
+        let wanted = self.name.get_untracked().trim().to_owned();
+        if wanted.is_empty() || self.pending.get_untracked() {
+            return;
+        }
+
+        self.pending.set(true);
+        self.failure.set(None);
+        spawn_local(async move {
+            let Some(answer) = account.ask(api::create_token(wanted)).await else {
+                return;
+            };
+            self.pending.try_set(false);
+            match answer {
+                Ok(created) => {
+                    tokens.try_update(|list| list.insert(0, created.token));
+                    self.name.try_set(String::new());
+                    self.secret.try_set(Some(created.secret));
+                    request_animation_frame(move || {
+                        if let Some(Some(reveal)) = self.reveal.try_get_untracked() {
+                            let _outcome = reveal.focus();
+                        }
+                    });
+                }
+                Err(failure) => {
+                    self.failure.try_set(Some(failure));
+                    self.focus_input();
+                }
+            }
+        });
+    }
+
+    fn focus_input(self) {
+        if let Some(Some(input)) = self.input.try_get_untracked() {
+            let _outcome = input.focus();
+        }
+    }
+}
+
+/// The one invalid input the form can still send is one token too many.
+fn create_error(locale: Locale, failure: &Failure) -> String {
+    if matches!(failure, Failure::Refused { kind, .. } if kind.ends_with("/invalid-input")) {
+        locale.strings().tokens_limit.to_owned()
+    } else {
+        locale.failure(failure)
+    }
+}
+
+#[component]
+fn CreateToken(
+    account: Account,
+    tokens: RwSignal<Vec<ApiTokenSummary>>,
+    locale: Signal<Locale>,
+) -> impl IntoView {
+    let mint = Mint {
+        name: RwSignal::new(String::new()),
+        pending: RwSignal::new(false),
+        failure: RwSignal::new(None),
+        secret: RwSignal::new(None),
+        input: NodeRef::new(),
+        reveal: NodeRef::new(),
+    };
+
+    view! {
+        <form
+            class="domain-form"
+            on:submit=move |ev| {
+                ev.prevent_default();
+                mint.submit(account, tokens);
+            }
+        >
+            <label class="field__label" for="token-name">
+                {move || locale.get().strings().tokens_name_label}
+            </label>
+            <div class="domain-form__row">
+                <input
+                    id="token-name"
+                    class="input"
+                    type="text"
+                    required
+                    maxlength=MAX_TOKEN_NAME_LEN.to_string()
+                    node_ref=mint.input
+                    placeholder=move || locale.get().strings().tokens_name_placeholder
+                    prop:value=move || mint.name.get()
+                    on:input:target=move |ev| {
+                        mint.name.set(ev.target().value());
+                        mint.failure.set(None);
                     }
+                    aria-describedby=move || {
+                        mint.failure.read().is_some().then_some("token-error")
+                    }
+                />
+                <button
+                    type="submit"
+                    class="btn btn--primary"
+                    disabled=move || mint.pending.get() || mint.name.read().trim().is_empty()
                 >
-                    <label class="field" for="token-name">
-                        <span class="field-label">
-                            {move || locale.get().strings().tokens_name_label}
-                        </span>
-                        <input
-                            id="token-name"
-                            class="field-input"
-                            type="text"
-                            required
-                            maxlength=MAX_TOKEN_NAME_LEN.to_string()
-                            placeholder=move || locale.get().strings().tokens_name_placeholder
-                            prop:value=move || name.get()
-                            on:input:target=move |ev| name.set(ev.target().value())
-                        />
-                    </label>
-
-                    <button
-                        class="btn"
-                        type="submit"
-                        disabled=move || pending.get() || name.get().trim().is_empty()
-                    >
-                        {move || {
-                            let strings = locale.get().strings();
-                            if pending.get() { strings.tokens_creating } else { strings.tokens_create }
-                        }}
-                    </button>
-                </form>
-
-                <div class="panel-body">
                     {move || {
                         let strings = locale.get().strings();
-
-                        if failed.get() {
-                            return view! { <p class="status">{strings.tokens_error}</p> }
-                                .into_any();
+                        if mint.pending.get() {
+                            strings.tokens_creating
+                        } else {
+                            strings.tokens_create
                         }
-
-                        let list = tokens.get();
-                        if list.is_empty() {
-                            return view! { <p class="status">{strings.tokens_empty}</p> }
-                                .into_any();
-                        }
-
-                        let rows: Vec<_> = list
-                            .into_iter()
-                            .map(|token| {
-                                let id = token.id;
-                                let used = token
-                                    .last_used_at
-                                    .as_deref()
-                                    .map_or_else(
-                                        || strings.tokens_never_used.to_owned(),
-                                        |at| format!("{} {}", strings.tokens_used_prefix, day_label(at)),
-                                    );
-                                let created = format!(
-                                    "{} {}",
-                                    strings.tokens_created_prefix,
-                                    day_label(&token.created_at),
-                                );
-
-                                view! {
-                                    <li class="row">
-                                        <span class="row-name">{token.name}</span>
-                                        <span class="row-meta">{created}" · "{used}</span>
-                                        <button
-                                            class="btn--quiet"
-                                            type="button"
-                                            on:click=move |_| {
-                                                revoke.dispatch(id);
-                                            }
-                                        >
-                                            {strings.tokens_revoke}
-                                        </button>
-                                    </li>
-                                }
-                            })
-                            .collect();
-
-                        view! { <ul class="rows">{rows}</ul> }.into_any()
                     }}
-                </div>
-            </Panel>
-        </Show>
+                </button>
+            </div>
+            {move || {
+                mint.failure
+                    .get()
+                    .map(|failure| {
+                        view! {
+                            <ErrorLine
+                                id="token-error"
+                                message=Signal::derive(move || {
+                                    create_error(locale.get(), &failure)
+                                })
+                            />
+                        }
+                    })
+            }}
+        </form>
+        {move || {
+            mint.secret
+                .get()
+                .map(|secret| view! { <Secret mint=mint secret=secret locale=locale /> })
+        }}
+    }
+}
+
+#[component]
+fn Secret(mint: Mint, secret: String, locale: Signal<Locale>) -> impl IntoView {
+    view! {
+        <div
+            class="notice manage-secret"
+            role="group"
+            aria-labelledby="token-secret-warning"
+            tabindex="-1"
+            node_ref=mint.reveal
+        >
+            <code class="manage-secret__value">{secret.clone()}</code>
+            <p id="token-secret-warning">
+                {move || locale.get().strings().tokens_secret_warning}
+            </p>
+            <div class="manage-confirm">
+                <CopyButton text=secret locale=locale class="btn btn--secondary" icon=true />
+                <button
+                    type="button"
+                    class="btn btn--quiet"
+                    on:click=move |_| {
+                        mint.focus_input();
+                        mint.secret.set(None);
+                    }
+                >
+                    {move || locale.get().strings().close}
+                </button>
+            </div>
+        </div>
+    }
+}
+
+fn history(token: &ApiTokenSummary, strings: &Strings) -> String {
+    let used = token.last_used_at.as_deref().map_or_else(
+        || strings.tokens_never_used.to_owned(),
+        |at| format!("{} {}", strings.tokens_used_prefix, day_label(at)),
+    );
+
+    format!(
+        "{} {} · {used}",
+        strings.tokens_created_prefix,
+        day_label(&token.created_at),
+    )
+}
+
+#[component]
+fn TokenItem(
+    token: ApiTokenSummary,
+    account: Account,
+    tokens: RwSignal<Vec<ApiTokenSummary>>,
+    locale: Signal<Locale>,
+    announcer: Announcer,
+) -> impl IntoView {
+    let id = token.id;
+    let name = token.name.clone();
+    let subject = token.name.clone();
+    let announced = token.name.clone();
+    let busy = RwSignal::new(false);
+    let asking = RwSignal::new(false);
+    let failure = RwSignal::new(None::<Failure>);
+
+    let revoke = Callback::new(move |()| {
+        let revoked = announced.clone();
+        busy.set(true);
+        failure.set(None);
+        spawn_local(async move {
+            let Some(answer) = account.ask(api::revoke_token(id)).await else {
+                return;
+            };
+            match answer {
+                Ok(()) => {
+                    announcer.say(revoked, |strings| strings.tokens_revoked);
+                    tokens.try_update(|list| list.retain(|other| other.id != id));
+                }
+                Err(error) => {
+                    busy.try_set(false);
+                    asking.try_set(false);
+                    failure.try_set(Some(error));
+                }
+            }
+        });
+    });
+
+    view! {
+        <li class="domain-item">
+            <div class="domain-item__head">
+                <span class="domain-item__name">{name}</span>
+                <ConfirmRemove
+                    locale=locale
+                    ask=|strings| strings.tokens_revoke
+                    yes=|strings| strings.tokens_revoke_confirm
+                    subject=subject
+                    busy=busy
+                    asking=asking
+                    confirm=revoke
+                />
+            </div>
+            <p class="domain-note">{move || history(&token, locale.get().strings())}</p>
+            {move || {
+                failure
+                    .get()
+                    .map(|error| {
+                        view! {
+                            <ErrorLine message=Signal::derive(move || {
+                                let locale = locale.get();
+                                format!(
+                                    "{} {}",
+                                    locale.strings().tokens_revoke_failed,
+                                    locale.failure(&error),
+                                )
+                            }) />
+                        }
+                    })
+            }}
+        </li>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use oxid_shared::ApiTokenSummary;
+
+    use super::{create_error, history};
+    use crate::{api::Failure, i18n::Locale};
+
+    #[test]
+    fn a_token_never_used_says_so() {
+        let strings = Locale::En.strings();
+        let mut token = ApiTokenSummary {
+            id: 1,
+            name: "laptop".to_owned(),
+            created_at: "2026-03-05T10:00:00+00:00".to_owned(),
+            last_used_at: None,
+        };
+
+        assert_eq!(history(&token, strings), "created 05/03 · never used");
+
+        token.last_used_at = Some("2026-04-07T10:00:00+00:00".to_owned());
+        assert_eq!(history(&token, strings), "created 05/03 · last used 07/04");
+    }
+
+    #[test]
+    fn the_token_limit_is_explained() {
+        let failure = Failure::Refused {
+            kind: "https://oxid.uk/problems/invalid-input".to_owned(),
+            message: "too many tokens".to_owned(),
+        };
+
+        assert_eq!(
+            create_error(Locale::En, &failure),
+            Locale::En.strings().tokens_limit
+        );
     }
 }

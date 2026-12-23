@@ -1,30 +1,22 @@
 //! The account control in the top bar.
 
-use leptos::prelude::*;
+use leptos::{ev, html, prelude::*};
 
-use super::{Account, to_anonymous, tokens::TokensDialog};
-use crate::{api, i18n::Locale};
+use super::{Account, Shelf};
+use crate::{
+    api::{self, Failure},
+    i18n::Locale,
+    icon::{Glyph, Icon},
+    vault::focus_on,
+};
 
-/// Three bars, inlined like the GitHub mark — one 16×16 path is cheaper than a
-/// request, and a strict CSP is on the roadmap.
-#[component]
-fn HamburgerIcon() -> impl IntoView {
-    view! {
-        <svg
-            class="icon"
-            viewBox="0 0 16 16"
-            width="16"
-            height="16"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.6"
-            stroke-linecap="round"
-            aria-hidden="true"
-            focusable="false"
-        >
-            <path d="M2 4h12M2 8h12M2 12h12"></path>
-        </svg>
-    }
+/// The button in the corner, whichever of the two it is.
+const CORNER_ID: &str = "account-button";
+
+/// Signing in or out takes away the control that had the focus. A frame later the
+/// button that replaced it is in the page.
+pub(super) fn focus_corner() {
+    request_animation_frame(|| focus_on(CORNER_ID));
 }
 
 #[component]
@@ -33,100 +25,206 @@ pub fn AccountButton(
     locale: Signal<Locale>,
     open: RwSignal<bool>,
 ) -> impl IntoView {
-    // Local to the button, not lifted to `App`: nothing else needs to know the
-    // menu is open, and keeping it here means the veil and the toggle share one
-    // signal without threading it through the tree.
-    let menu_open = RwSignal::new(false);
-    // Same reasoning for the tokens dialog — it is opened from this menu and
-    // from nowhere else.
-    let tokens_open = RwSignal::new(false);
+    // `None` while the session is still being checked.
+    let session = Memo::new(move |_| account.user.get().map(|user| user.is_some()));
 
-    let sign_out = Action::new_local(move |(): &()| async move {
-        let _ = api::logout().await;
-        to_anonymous(account);
-        menu_open.set(false);
-    });
-
-    // Revokes every session, then falls to anonymous like an ordinary sign-out —
-    // this browser's cookie was among the ones just revoked.
-    let sign_out_all = Action::new_local(move |(): &()| async move {
-        match api::logout_all().await {
-            Ok(()) => to_anonymous(account),
-            Err(error) => leptos::logging::warn!("sign out everywhere failed: {error}"),
+    move || match session.get() {
+        // Holds the place of the button without offering "sign in" to someone
+        // who may already be signed in.
+        None => view! {
+            <button class="btn btn--secondary account-slot" type="button" disabled=true>
+                {move || locale.get().strings().sign_in}
+            </button>
         }
-        menu_open.set(false);
+        .into_any(),
+        Some(false) => view! {
+            <button
+                id=CORNER_ID
+                class="btn btn--secondary"
+                type="button"
+                on:click=move |_| open.set(true)
+            >
+                {move || locale.get().strings().sign_in}
+            </button>
+        }
+        .into_any(),
+        Some(true) => view! { <AccountMenu account=account locale=locale /> }.into_any(),
+    }
+}
+
+/// A disclosure, not an ARIA menu: its items are ordinary buttons reached with Tab.
+#[component]
+fn AccountMenu(account: Account, locale: Signal<Locale>) -> impl IntoView {
+    let expanded = RwSignal::new(false);
+    let trigger = NodeRef::<html::Button>::new();
+
+    // On the window because Safari does not focus a clicked button, so the key
+    // may never pass through the menu.
+    let escape = window_event_listener(ev::keydown, move |event| {
+        if event.key() == "Escape" && expanded.get_untracked() {
+            expanded.set(false);
+            if let Some(button) = trigger.get_untracked() {
+                let _outcome = button.focus();
+            }
+        }
     });
+    on_cleanup(move || escape.remove());
 
     view! {
-        <Show
-            when=move || account.signed_in()
-            fallback=move || {
-                view! {
-                    <button class="lang" type="button" on:click=move |_| open.set(true)>
-                        {move || locale.get().strings().sign_in}
+        <div class="account-menu">
+            <button
+                id=CORNER_ID
+                class="account-trigger"
+                type="button"
+                aria-expanded=move || if expanded.get() { "true" } else { "false" }
+                aria-controls="account-menu-list"
+                node_ref=trigger
+                on:click=move |_| expanded.update(|open| *open = !*open)
+            >
+                <span class="account-trigger__label">
+                    {move || {
+                        account
+                            .email
+                            .get()
+                            .unwrap_or_else(|| locale.get().strings().account_menu.to_owned())
+                    }}
+                </span>
+                <Icon glyph=Glyph::Down class="icon account-trigger__chev" />
+            </button>
+
+            <Show when=move || expanded.get()>
+                <div
+                    class="account-veil"
+                    aria-hidden="true"
+                    on:click=move |_| expanded.set(false)
+                ></div>
+            </Show>
+
+            <AccountDropdown account=account locale=locale expanded=expanded />
+        </div>
+    }
+}
+
+#[component]
+fn AccountDropdown(
+    account: Account,
+    locale: Signal<Locale>,
+    expanded: RwSignal<bool>,
+) -> impl IntoView {
+    let go = move |screen: Shelf| {
+        expanded.set(false);
+        account.shelf.set(screen);
+    };
+
+    view! {
+        <div id="account-menu-list" class="account-dropdown" hidden=move || !expanded.get()>
+            {move || {
+                account
+                    .email
+                    .get()
+                    .map(|email| view! { <p class="account-dropdown__email">{email}</p> })
+            }}
+            <ul class="account-dropdown__list">
+                <li>
+                    <button
+                        class="account-dropdown__item"
+                        type="button"
+                        on:click=move |_| go(Shelf::Domains)
+                    >
+                        {move || locale.get().strings().domains_title}
                     </button>
+                </li>
+                <li>
+                    <button
+                        class="account-dropdown__item"
+                        type="button"
+                        on:click=move |_| go(Shelf::Tokens)
+                    >
+                        {move || locale.get().strings().tokens_menu}
+                    </button>
+                </li>
+                <li class="account-dropdown__sep" aria-hidden="true"></li>
+                <SignOutItems account=account locale=locale expanded=expanded />
+            </ul>
+        </div>
+    }
+}
+
+/// The two ways out. The page only turns anonymous once the server says the
+/// session is over.
+#[component]
+fn SignOutItems(
+    account: Account,
+    locale: Signal<Locale>,
+    expanded: RwSignal<bool>,
+) -> impl IntoView {
+    let refused = RwSignal::new(None::<Failure>);
+
+    // `true` ends every session of the account, not only this one.
+    let leave = Action::new_local(move |everywhere: &bool| {
+        let everywhere = *everywhere;
+        async move {
+            refused.set(None);
+            let answer = if everywhere {
+                api::logout_all().await
+            } else {
+                api::logout().await
+            };
+            match answer {
+                Err(error) if !error.is_signed_out() => {
+                    leptos::logging::warn!("could not sign out: {error}");
+                    refused.set(Some(error));
+                    // Closed while waiting, the failure would go unseen.
+                    expanded.set(true);
+                }
+                // A session that was already over is signed out just the same.
+                Ok(()) | Err(_) => {
+                    account.leave();
+                    focus_corner();
                 }
             }
-        >
-            <div class="account-menu">
-                <button
-                    class="lang account-menu-toggle"
-                    type="button"
-                    aria-haspopup="menu"
-                    aria-expanded=move || if menu_open.get() { "true" } else { "false" }
-                    aria-label=move || locale.get().strings().account_menu
-                    title=move || locale.get().strings().account_menu
-                    on:click=move |_| menu_open.update(|o| *o = !*o)
-                >
-                    <HamburgerIcon />
-                </button>
+        }
+    });
+    let pending = leave.pending();
 
-                <Show when=move || menu_open.get()>
-                    // A full-window veil so a click anywhere outside the menu
-                    // closes it — the plain-CSS equivalent of a click-away
-                    // listener, without reaching for a global event handler.
-                    <div
-                        class="menu-veil"
-                        role="presentation"
-                        on:click=move |_| menu_open.set(false)
-                    ></div>
-                    <div class="account-dropdown" role="menu">
-                        <button
-                            class="menu-item"
-                            type="button"
-                            role="menuitem"
-                            on:click=move |_| {
-                                menu_open.set(false);
-                                tokens_open.set(true);
-                            }
-                        >
-                            {move || locale.get().strings().tokens_menu}
-                        </button>
-                        <button
-                            class="menu-item"
-                            type="button"
-                            role="menuitem"
-                            on:click=move |_| {
-                                sign_out.dispatch(());
-                            }
-                        >
-                            {move || locale.get().strings().sign_out}
-                        </button>
-                        <button
-                            class="menu-item"
-                            type="button"
-                            role="menuitem"
-                            on:click=move |_| {
-                                sign_out_all.dispatch(());
-                            }
-                        >
-                            {move || locale.get().strings().sign_out_all}
-                        </button>
-                    </div>
-                </Show>
-            </div>
-
-            <TokensDialog open=tokens_open locale=locale />
-        </Show>
+    view! {
+        <li>
+            <button
+                class="account-dropdown__item"
+                type="button"
+                disabled=move || pending.get()
+                on:click=move |_| {
+                    leave.dispatch(false);
+                }
+            >
+                {move || locale.get().strings().sign_out}
+            </button>
+        </li>
+        <li>
+            <button
+                class="account-dropdown__item"
+                type="button"
+                disabled=move || pending.get()
+                on:click=move |_| {
+                    leave.dispatch(true);
+                }
+            >
+                {move || locale.get().strings().sign_out_all}
+            </button>
+        </li>
+        {move || {
+            refused
+                .get()
+                .map(|failure| {
+                    view! {
+                        <li>
+                            <p class="form-error" role="alert">
+                                <Icon glyph=Glyph::Alert />
+                                <span>{locale.get().failure(&failure)}</span>
+                            </p>
+                        </li>
+                    }
+                })
+        }}
     }
 }

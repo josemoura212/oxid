@@ -3,108 +3,177 @@
 use leptos::prelude::*;
 use oxid_shared::OwnedLink;
 
-use super::{Account, overview::OverviewChart, stats::LinkStats};
-use crate::i18n::Locale;
+use super::{
+    Account, Shelf,
+    domains::{Announcement, Announcer},
+    stats::Problem,
+};
+use crate::{
+    clipboard::CopyButton,
+    i18n::Locale,
+    icon::{Glyph, Icon},
+    url::{split_short, strip_scheme},
+};
 
 /// The account's links, replacing the browser list once signed in.
 #[component]
-pub fn AccountVault(account: Account, locale: Signal<Locale>) -> impl IntoView {
-    // Names the link whose stats are open, `None` when the dialog is shut. Lifted
-    // to the list so one dialog serves every row instead of one per item.
-    let active = RwSignal::new(None::<OwnedLink>);
-    // Whether the aggregate overview panel is open.
-    let overview_open = RwSignal::new(false);
-    let more = Action::new_local(move |(): &()| async move { account.load_more().await });
-
+pub(super) fn AccountVault(account: Account, locale: Signal<Locale>) -> impl IntoView {
     view! {
-        <section class="vault">
-            <div class="vault-head">
-                // Sign out and sign-out-everywhere both live in the top-bar menu
-                // now, so the header carries the title and the overview affordance.
-                <h2 class="vault-title">
+        <div class="shelf-head">
+            <div class="shelf-head__row">
+                <h2 id="shelf-title" class="shelf-title">
                     {move || locale.get().strings().vault_account_title}
                 </h2>
                 <Show when=move || !account.links.read().is_empty()>
                     <button
-                        class="btn--quiet"
+                        class="btn btn--secondary"
                         type="button"
-                        on:click=move |_| overview_open.set(true)
+                        on:click=move |_| account.shelf.set(Shelf::Overview)
                     >
-                        {move || locale.get().strings().overview_open}
+                        <Icon glyph=Glyph::Chart />
+                        <span>{move || locale.get().strings().overview_open}</span>
                     </button>
                 </Show>
             </div>
+        </div>
 
-            <Show when=move || account.imported.get()>
-                <p class="vault-note">{move || locale.get().strings().import_note}</p>
-            </Show>
+        <Show when=move || account.imported.get()>
+            <p class="notice" role="status">
+                {move || locale.get().strings().import_note}
+            </p>
+        </Show>
 
-            <Show
-                when=move || !account.links.read().is_empty()
-                fallback=move || {
-                    view! {
-                        <p class="vault-empty">
-                            {move || locale.get().strings().vault_account_empty}
-                        </p>
-                    }
-                }
+        <Listing account=account locale=locale />
+    }
+}
+
+#[component]
+fn Listing(account: Account, locale: Signal<Locale>) -> impl IntoView {
+    // Both buttons go away once they have nothing left to do, and the focus with
+    // them.
+    let announcer = Announcer::new();
+    let settled = move || {
+        if account.failure.with_untracked(Option::is_none) {
+            announcer.say(String::new(), |strings| strings.loaded);
+        }
+    };
+    let retry = Action::new_local(move |(): &()| async move {
+        account.reload().await;
+        settled();
+    });
+    let more = Action::new_local(move |(): &()| async move {
+        account.load_more().await;
+        if account.cursor.with_untracked(Option::is_none) {
+            settled();
+        }
+    });
+    let retrying = retry.pending();
+    let loading_more = more.pending();
+    let empty = move || {
+        account.ready.get() && account.failure.read().is_none() && account.links.read().is_empty()
+    };
+
+    view! {
+        <Announcement announcer=announcer locale=locale />
+        <Show when=move || !account.ready.get()>
+            <p class="shelf-empty" role="status">
+                {move || locale.get().strings().stats_loading}
+            </p>
+        </Show>
+        <Show when=empty>
+            <p class="shelf-empty">{move || locale.get().strings().vault_account_empty}</p>
+        </Show>
+
+        <ul class="entry-list">
+            // Keyed by both URLs: a code can repeat across domains, and a named
+            // link can be pointed somewhere else.
+            <For
+                each=move || account.links.get()
+                key=|link| (link.short_url.clone(), link.long_url.clone())
+                let:link
             >
-                <ul class="vault-list">
-                    <For
-                        each=move || account.links.get()
-                        key=|link| link.code.clone()
-                        let:link
-                    >
-                        {
-                            // Computed before the view so the full URL can move
-                            // into `title` instead of being cloned for it.
-                            let target = crate::app::strip_scheme(&link.long_url).to_owned();
-                            // Kept whole for the stats button, which needs the
-                            // code and destination the dialog shows.
-                            let full = link.clone();
-                            view! {
-                                <li class="vault-item">
-                                    <a
-                                        class="vault-code"
-                                        href=link.short_url
-                                        target="_blank"
-                                        rel="noreferrer"
-                                    >
-                                        {link.code}
-                                    </a>
-                                    <span class="vault-target" title=link.long_url>
-                                        {target}
-                                    </span>
-                                    <button
-                                        class="btn--quiet"
-                                        type="button"
-                                        aria-label=move || locale.get().strings().stats_open
-                                        title=move || locale.get().strings().stats_open
-                                        on:click=move |_| active.set(Some(full.clone()))
-                                    >
-                                        {move || locale.get().strings().stats_open}
-                                    </button>
-                                </li>
-                            }
-                        }
-                    </For>
-                </ul>
-            </Show>
+                <Entry link=link account=account locale=locale />
+            </For>
+        </ul>
 
-            <Show when=move || account.cursor.get().is_some()>
+        {move || {
+            account
+                .failure
+                .get()
+                .map(|failure| {
+                    view! {
+                        <Problem
+                            message=locale.get().failure(&failure)
+                            locale=locale
+                            busy=retrying
+                            retry=Callback::new(move |()| {
+                                retry.dispatch(());
+                            })
+                        />
+                    }
+                })
+        }}
+
+        <Show when=move || account.cursor.get().is_some()>
+            <div class="shelf-footer">
                 <button
-                    class="btn--link"
+                    class="btn btn--secondary"
                     type="button"
+                    disabled=move || loading_more.get()
                     on:click=move |_| {
                         more.dispatch(());
                     }
                 >
-                    {move || locale.get().strings().load_more}
+                    {move || {
+                        let strings = locale.get().strings();
+                        if loading_more.get() { strings.stats_loading } else { strings.load_more }
+                    }}
                 </button>
-            </Show>
+            </div>
+        </Show>
+    }
+}
 
-            <LinkStats active=active locale=locale />
-            <OverviewChart open=overview_open locale=locale />
-        </section>
+#[component]
+fn Entry(link: OwnedLink, account: Account, locale: Signal<Locale>) -> impl IntoView {
+    let shown = strip_scheme(&link.short_url).to_owned();
+    let copy_of = shown.clone();
+    let (host, code) = split_short(&link.short_url);
+    let (host, code) = (host.to_owned(), code.to_owned());
+
+    view! {
+        <li class="entry">
+            <div class="entry__main">
+                <a
+                    class="entry__short"
+                    href=link.short_url.clone()
+                    target="_blank"
+                    rel="noreferrer"
+                >
+                    <span class="entry__host">{host}</span>
+                    <span class="entry__code">{code}</span>
+                </a>
+                <p class="entry__dest" title=link.long_url.clone()>
+                    {link.long_url.clone()}
+                </p>
+            </div>
+            <div class="entry__actions">
+                <CopyButton
+                    text=link.short_url.clone()
+                    locale=locale
+                    attr:aria-label=move || {
+                        format!("{} {copy_of}", locale.get().strings().copy)
+                    }
+                />
+                <button
+                    class="btn btn--quiet"
+                    type="button"
+                    aria-label=move || format!("{}: {shown}", locale.get().strings().stats_open)
+                    on:click=move |_| account.shelf.set(Shelf::Stats(link.clone()))
+                >
+                    {move || locale.get().strings().stats_open}
+                </button>
+            </div>
+        </li>
     }
 }

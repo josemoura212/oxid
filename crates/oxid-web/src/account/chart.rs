@@ -1,223 +1,381 @@
-//! The daily bars and the pieces both dashboards draw around them.
+//! The daily bars, and the formatting both stats screens share.
 
 use leptos::prelude::*;
-use oxid_shared::ClickPoint;
 
-use crate::i18n::{Locale, Strings};
+use crate::i18n::Locale;
 
-/// The SVG coordinate space the bars are drawn in. The element itself is sized by
-/// CSS; these only fix the units, so the maths stays in whole numbers and the
-/// aspect ratio is stretched to fill whatever width the dialog gives it.
-pub(super) const CHART_W: u64 = 320;
-pub(super) const CHART_H: u64 = 96;
-/// Gap carved out of each day's slot, so neighbouring bars do not touch.
-pub(super) const BAR_GAP: u64 = 3;
+const VIEW_W: u32 = 320;
+const VIEW_H: u64 = 96;
+const EMPTY_MARK: u64 = 2;
+/// Share of a day's slot the bar takes. The rest is the gap.
+const BAR_SHARE: f64 = 0.6125;
+/// Longest window that still fits a date and a count under every bar. A week comes
+/// with eight points, because the server counts both ends.
+const WEEK: usize = 8;
 
-/// Height of the rule a zero-click day draws on the baseline.
-pub(super) const EMPTY_MARK: u64 = 2;
+/// The paint of the series at `rank`. Each one past the first is a pattern, so
+/// two series never differ by colour alone.
+pub(super) const fn series_fill(rank: usize) -> &'static str {
+    match rank {
+        0 => "var(--series-1)",
+        1 => "url(#oxid-series-2)",
+        2 => "url(#oxid-series-3)",
+        3 => "url(#oxid-series-4)",
+        _ => "url(#oxid-series-5)",
+    }
+}
 
-/// One `<rect>` per day, each scaled against the busiest day in the window.
-///
-/// The series arrives dense — one point per day, gaps filled with zeros — so each
-/// bar owns an equal slot and a quiet day is a visible gap rather than a bar the
-/// neighbours absorb.
-///
-/// All whole-number and saturating: the lints deny bare `/` and `*` here as much
-/// as anywhere, and a chart is no reason to reach for `unwrap`. Each day also gets
-/// a transparent full-height column so hovering anywhere in it — not just on a
-/// one-pixel bar for a quiet day — reports the day through `hovered`.
+/// Stacked daily bars with their day axis. `series` holds one list of daily
+/// counts per series, in rank order, each on the same axis as `days`.
 pub(super) fn chart(
-    series: &[ClickPoint],
-    aria: &'static str,
-    hovered: RwSignal<Option<usize>>,
-) -> impl IntoView {
-    let max = series.iter().map(|point| point.clicks).max().unwrap_or(0);
-    let count = u64::try_from(series.len()).unwrap_or(0);
-    let slot = CHART_W.checked_div(count).unwrap_or(CHART_W);
-    let bar_w = slot.saturating_sub(BAR_GAP).max(1);
+    days: &[String],
+    series: &[Vec<u64>],
+    label: &str,
+    locale: Locale,
+    legend: Option<AnyView>,
+) -> AnyView {
+    let totals = day_totals(series, days.len());
+    let max = totals.iter().copied().max().unwrap_or(0);
+    let lines: Vec<String> = days
+        .iter()
+        .zip(&totals)
+        .map(|(iso, total)| format!("{}: {}", day_label(iso), clicks_text(*total, locale)))
+        .collect();
+    let name = match (days.first(), days.last()) {
+        (Some(first), Some(last)) => format!(
+            "{label}: {} {} {}",
+            day_label(first),
+            locale.strings().stats_range_to,
+            day_label(last),
+        ),
+        _ => label.to_owned(),
+    };
 
-    let bars: Vec<_> = series
+    let hovered = RwSignal::new(None::<usize>);
+    let long = days.len() > WEEK;
+    let stacked = series.len() > 1;
+    let reading = long.then(|| readout(lines.clone(), hovered));
+    let columns: Vec<_> = (0..days.len())
+        .map(|index| column(index, days.len(), series, max, hovered))
+        .collect();
+
+    view! {
+        <div class="chart">
+            {reading}
+            <svg
+                class="chart__svg"
+                viewBox=format!("0 0 {VIEW_W} {VIEW_H}")
+                preserveAspectRatio="none"
+                role="img"
+                aria-label=name
+                // On the whole chart: per column it would blank the readout for a
+                // frame every time the pointer crossed into the next day.
+                on:mouseleave=move |_| hovered.set(None)
+            >
+                {stacked.then(patterns)}
+                <line class="chart__grid" x1="0" y1="24" x2="320" y2="24" />
+                <line class="chart__grid" x1="0" y1="48" x2="320" y2="48" />
+                <line class="chart__grid" x1="0" y1="72" x2="320" y2="72" />
+                {columns}
+                <line class="chart__baseline" x1="0" y1="95.5" x2="320" y2="95.5" />
+            </svg>
+            {axis(days, &totals, &lines, locale)}
+            {legend}
+        </div>
+    }
+    .into_any()
+}
+
+/// One day: a highlight over the whole slot, then the segments from the bottom up.
+fn column(
+    index: usize,
+    count: usize,
+    series: &[Vec<u64>],
+    max: u64,
+    hovered: RwSignal<Option<usize>>,
+) -> AnyView {
+    let slot = f64::from(VIEW_W) / f64::from(u32::try_from(count).unwrap_or(u32::MAX).max(1));
+    let bar = slot * BAR_SHARE;
+    let left = slot * f64::from(u32::try_from(index).unwrap_or(u32::MAX));
+    let x = format!("{:.2}", left + (slot - bar) / 2.0);
+    let width = format!("{bar:.2}");
+
+    let mut top = VIEW_H;
+    let segments: Vec<_> = series
         .iter()
         .enumerate()
-        .map(|(index, point)| {
-            let offset = u64::try_from(index).unwrap_or(0);
-            let x = slot.saturating_mul(offset);
-            let height = point
-                .clicks
-                .saturating_mul(CHART_H)
-                .checked_div(max)
-                .unwrap_or(0);
-            // A day with no clicks draws a rule on the baseline rather than
-            // nothing. Zero height was indistinguishable from no data at all,
-            // and for a window where most days are quiet that is the difference
-            // between "nobody clicked" and "the chart is broken".
-            let empty = point.clicks == 0;
-            let height = if empty { EMPTY_MARK } else { height };
-            let y = CHART_H.saturating_sub(height);
+        .filter_map(|(rank, clicks)| {
+            let clicks = clicks.get(index).copied().filter(|clicks| *clicks != 0)?;
+            let height = band_height(clicks, max);
+            top = top.saturating_sub(height);
+
+            Some(view! {
+                <rect
+                    x=x.clone()
+                    y=top.to_string()
+                    width=width.clone()
+                    height=height.to_string()
+                    fill=series_fill(rank)
+                ></rect>
+            })
+        })
+        .collect();
+
+    // A rule, not nothing: a quiet day has to read differently from a broken chart.
+    let blank = segments.is_empty().then(|| {
+        view! {
+            <rect
+                class="chart__empty"
+                x=x.clone()
+                y=VIEW_H.saturating_sub(EMPTY_MARK).to_string()
+                width=width.clone()
+                height=EMPTY_MARK.to_string()
+            ></rect>
+        }
+    });
+
+    view! {
+        <g on:mouseenter=move |_| hovered.set(Some(index))>
+            <rect
+                class="chart__hit"
+                class:is-active=move || hovered.get() == Some(index)
+                x=format!("{left:.2}")
+                y="0"
+                width=format!("{slot:.2}")
+                height=VIEW_H.to_string()
+            ></rect>
+            {segments}
+            {blank}
+        </g>
+    }
+    .into_any()
+}
+
+fn patterns() -> impl IntoView {
+    view! {
+        <defs>
+            <pattern id="oxid-series-2" width="4" height="4" patternUnits="userSpaceOnUse">
+                <rect width="4" height="4" fill="var(--series-2)"></rect>
+                <path
+                    d="M-1 1l2-2M0 4l4-4M3 5l2-2"
+                    stroke="var(--bg-shelf)"
+                    stroke-width="0.9"
+                ></path>
+            </pattern>
+            <pattern id="oxid-series-3" width="4" height="4" patternUnits="userSpaceOnUse">
+                <rect width="4" height="4" fill="var(--series-3)"></rect>
+                <line x1="0" y1="2" x2="4" y2="2" stroke="var(--bg-shelf)" stroke-width="0.9"></line>
+            </pattern>
+            <pattern id="oxid-series-4" width="4" height="4" patternUnits="userSpaceOnUse">
+                <rect width="4" height="4" fill="var(--series-4)"></rect>
+                <path
+                    d="M-1 3l2 2M0 0l4 4M3-1l2 2"
+                    stroke="var(--bg-shelf)"
+                    stroke-width="0.9"
+                ></path>
+            </pattern>
+            <pattern id="oxid-series-5" width="4" height="4" patternUnits="userSpaceOnUse">
+                <rect width="4" height="4" fill="var(--series-5)"></rect>
+                <line x1="2" y1="0" x2="2" y2="4" stroke="var(--bg-shelf)" stroke-width="0.9"></line>
+            </pattern>
+        </defs>
+    }
+}
+
+/// The line above a long window: the day under the pointer, or the last one.
+/// Hidden from screen readers, which already get every day from the axis.
+fn readout(lines: Vec<String>, hovered: RwSignal<Option<usize>>) -> impl IntoView {
+    view! {
+        <p class="chart__readout" aria-hidden="true">
+            {move || {
+                hovered
+                    .get()
+                    .and_then(|index| lines.get(index))
+                    .or_else(|| lines.last())
+                    .cloned()
+            }}
+        </p>
+    }
+}
+
+/// HTML rather than SVG text, which `preserveAspectRatio="none"` would squash.
+fn axis(days: &[String], totals: &[u64], lines: &[String], locale: Locale) -> AnyView {
+    let long = days.len() > WEEK;
+    let columns = days.len().max(1);
+    let class = if long {
+        "chart__axis chart__axis--dense"
+    } else {
+        "chart__axis"
+    };
+
+    let items: Vec<_> = days
+        .iter()
+        .zip(totals)
+        .zip(lines)
+        .enumerate()
+        .map(|(index, ((iso, total), line))| {
+            let shown = if long {
+                shows_label(index, days.len())
+                    .then(|| {
+                        let day = iso.get(8..10).unwrap_or("").to_owned();
+                        view! {
+                            <span class="chart__day-date" aria-hidden="true">
+                                {day}
+                            </span>
+                        }
+                    })
+                    .into_any()
+            } else {
+                view! {
+                    <span class="chart__day-date" aria-hidden="true">
+                        {day_label(iso)}
+                    </span>
+                    <span class="chart__day-count" aria-hidden="true">
+                        {count_text(*total, locale)}
+                    </span>
+                }
+                .into_any()
+            };
 
             view! {
-                <g>
-                    <rect
-                        class="plot-bar"
-                        class:is-empty=empty
-                        x=x.to_string()
-                        y=y.to_string()
-                        width=bar_w.to_string()
-                        height=height.to_string()
-                        rx="1.5"
-                    ></rect>
-                    // The full slot, not the bar's width: sized to the bar it
-                    // would leave the gap between bars dead, so the readout
-                    // would blank out as the pointer crossed it. Consecutive
-                    // slots tile exactly, with no overlap and no seam.
-                    <rect
-                        class="plot-hit"
-                        class:is-active=move || hovered.get() == Some(index)
-                        x=x.to_string()
-                        y="0"
-                        width=slot.max(1).to_string()
-                        height=CHART_H.to_string()
-                        on:mouseenter=move |_| hovered.set(Some(index))
-                    ></rect>
-                </g>
+                <li class="chart__day">
+                    <span class="sr-only">{line.clone()}</span>
+                    {shown}
+                </li>
             }
         })
         .collect();
 
     view! {
-        <svg
-            class="plot"
-            viewBox=format!("0 0 {CHART_W} {CHART_H}")
-            preserveAspectRatio="none"
-            role="img"
-            aria-label=aria
-            // Cleared here rather than per column. A `mouseleave` on each column
-            // fires as the pointer crosses into the next one, so the selection
-            // would drop to `None` and come back on every boundary — one frame of
-            // blank readout per day crossed. Leaving the chart is the only moment
-            // there is genuinely no day under the pointer.
-            on:mouseleave=move |_| hovered.set(None)
+        <ul
+            class=class
+            style=format!("grid-template-columns:repeat({columns},minmax(0,1fr))")
+            aria-label=locale.strings().stats_per_day
         >
-            // Three rules and a baseline. They are what turn a row of bars into
-            // something you can read a value off, instead of a shape you can
-            // only compare against itself.
-            <line class="plot-grid" x1="0" y1="24" x2=CHART_W.to_string() y2="24" />
-            <line class="plot-grid" x1="0" y1="48" x2=CHART_W.to_string() y2="48" />
-            <line class="plot-grid" x1="0" y1="72" x2=CHART_W.to_string() y2="72" />
-            {bars}
-            <line
-                class="plot-base"
-                x1="0"
-                y1=CHART_H.to_string()
-                x2=CHART_W.to_string()
-                y2=CHART_H.to_string()
-            />
-        </svg>
+            {items}
+        </ul>
     }
+    .into_any()
 }
 
-/// `dd/mm` out of an RFC 3339 day-start, by slice rather than a date parser.
-///
-/// The string is server-produced and always the same shape, and pulling in a
-/// wasm date library to read two fixed offsets out of it would cost more than the
-/// whole chart. `.get()` keeps it total: a malformed value renders empty instead
-/// of panicking.
+/// At most eight day numbers on a long axis, counted back from today so the last
+/// one always shows.
+const fn shows_label(index: usize, len: usize) -> bool {
+    let step = len.div_ceil(WEEK);
+
+    len.saturating_sub(1)
+        .saturating_sub(index)
+        .is_multiple_of(step)
+}
+
+/// Each day summed across the series. A short series counts as zero past its end.
+fn day_totals(series: &[Vec<u64>], days: usize) -> Vec<u64> {
+    (0..days)
+        .map(|index| {
+            series.iter().fold(0_u64, |sum, clicks| {
+                sum.saturating_add(clicks.get(index).copied().unwrap_or(0))
+            })
+        })
+        .collect()
+}
+
+/// A segment's height in chart units, at least 1 for any click: rounding it away
+/// would deny a click the numbers go on to report.
+fn band_height(clicks: u64, max: u64) -> u64 {
+    if clicks == 0 {
+        return 0;
+    }
+
+    clicks
+        .saturating_mul(VIEW_H)
+        .checked_div(max)
+        .unwrap_or(0)
+        .max(1)
+}
+
+/// A count with the thousands separator of the language.
+pub(super) fn count_text(value: u64, locale: Locale) -> String {
+    let separator = match locale {
+        Locale::En => ',',
+        Locale::PtBr => '.',
+    };
+    let digits = value.to_string();
+
+    digits
+        .char_indices()
+        .flat_map(|(index, digit)| {
+            let starts_group = index != 0 && digits.len().saturating_sub(index).is_multiple_of(3);
+            starts_group.then_some(separator).into_iter().chain([digit])
+        })
+        .collect()
+}
+
+fn clicks_text(clicks: u64, locale: Locale) -> String {
+    let strings = locale.strings();
+    let unit = if clicks == 1 {
+        strings.stats_click_one
+    } else {
+        strings.stats_click_many
+    };
+
+    format!("{} {unit}", count_text(clicks, locale))
+}
+
+/// `dd/mm` out of an RFC 3339 timestamp. A malformed one renders empty parts
+/// instead of panicking.
 pub(super) fn day_label(iso: &str) -> String {
     let day = iso.get(8..10).unwrap_or("");
     let month = iso.get(5..7).unwrap_or("");
     format!("{day}/{month}")
 }
 
-/// The day axis under a chart, one label per column. Shared by both screens.
-///
-/// Outside the SVG on purpose: the charts stretch with `preserveAspectRatio` none,
-/// which would squash text drawn inside them. The full `dd/mm` goes in the hover
-/// readout; the axis carries the day alone so eight of them fit.
-pub(super) fn day_axis(days: &[String], hovered: RwSignal<Option<usize>>) -> impl IntoView {
-    let columns = days.len().max(1);
-
-    let labels: Vec<_> = days
-        .iter()
-        .enumerate()
-        .map(|(index, iso)| {
-            let day = iso.get(8..10).unwrap_or("").to_owned();
-            view! {
-                <li class="tick" class:is-active=move || hovered.get() == Some(index)>
-                    {day}
-                </li>
-            }
-        })
-        .collect();
-
-    // One equal column per day, matching how the plot slices its own width.
-    // The axis used to be a flex row with `space-between`, which spreads labels
-    // by their own widths and left them drifting away from the bars they name —
-    // the further right, the worse. A shared grid is the fix, and it is also the
-    // reason the tick is centred rather than aligned to an edge.
-    view! {
-        <ul class="ticks" style=format!("grid-template-columns:repeat({columns},1fr)")>
-            {labels}
-        </ul>
-    }
+/// `dd/mm/yyyy`, for a date that may be far from today.
+pub(super) fn full_date(iso: &str) -> String {
+    format!("{}/{}", day_label(iso), iso.get(0..4).unwrap_or(""))
 }
 
-/// The hovered day and its exact count, for the single-link screen.
-///
-/// The aggregate screen puts the same information in its legend, where it has one
-/// row per line to fill; here there is only one number, so it reads as a sentence
-/// instead. Empty when nothing is hovered, and the slot keeps its height so the
-/// dialog does not resize under the pointer.
-pub(super) fn day_readout(
-    series: &[ClickPoint],
-    strings: &'static Strings,
-    hovered: RwSignal<Option<usize>>,
-) -> impl IntoView {
-    let series = series.to_owned();
+#[cfg(test)]
+mod tests {
+    use super::{VIEW_H, band_height, count_text, day_totals, full_date, shows_label};
+    use crate::i18n::Locale;
 
-    view! {
-        <div class="trace-wrap">
-            <span class="trace">
-                {move || {
-                    hovered
-                        .get()
-                        .and_then(|index| series.get(index))
-                        .map(|point| {
-                            format!(
-                                "{} · {} {}",
-                                day_label(&point.at),
-                                point.clicks,
-                                strings.stats_day_clicks,
-                            )
-                        })
-                }}
-            </span>
-        </div>
+    #[test]
+    fn thousands_follow_the_language() {
+        assert_eq!(count_text(0, Locale::PtBr), "0");
+        assert_eq!(count_text(908, Locale::PtBr), "908");
+        assert_eq!(count_text(1231, Locale::PtBr), "1.231");
+        assert_eq!(count_text(1231, Locale::En), "1,231");
+        assert_eq!(count_text(1_000_000, Locale::En), "1,000,000");
     }
-}
 
-/// The two figures every stats screen opens with.
-///
-/// Shared because both dialogs ask the same question and answered it with the
-/// same markup written twice. Identical is worth naming.
-pub(super) fn readout(total: u64, unique: u64, strings: &'static Strings) -> impl IntoView {
-    view! {
-        <div class="readout">
-            <span class="readout-figure">{total.to_string()}</span>
-            <span class="readout-unit">{strings.stats_total}</span>
-            <span class="readout-aside">{format!("{unique} {}", strings.stats_unique)}</span>
-        </div>
+    #[test]
+    fn a_long_axis_labels_the_last_day_and_at_most_eight() {
+        for len in [15, 22, 29] {
+            let shown = (0..len).filter(|index| shows_label(*index, len)).count();
+
+            assert_eq!(shown, 8);
+            assert!(shows_label(len.saturating_sub(1), len));
+        }
     }
-}
 
-/// The one-line placeholder both screens show before anything has been read: the
-/// error if the first fetch failed, otherwise the loading notice.
-pub(super) fn status_line(locale: Locale, failed: bool) -> impl IntoView {
-    let strings = locale.strings();
-    let message = if failed {
-        strings.stats_error
-    } else {
-        strings.stats_loading
-    };
+    #[test]
+    fn days_sum_across_series_and_a_short_one_counts_as_zero() {
+        let series = [vec![1, 1, 1], vec![5]];
 
-    view! { <p class="status">{message}</p> }
+        assert_eq!(day_totals(&series, 3), vec![6, 1, 1]);
+        assert_eq!(day_totals(&[], 2), vec![0, 0]);
+    }
+
+    #[test]
+    fn a_single_click_stays_visible_under_a_busy_day() {
+        assert_eq!(band_height(10, 10), VIEW_H);
+        assert_eq!(band_height(1, 10_000), 1);
+        assert_eq!(band_height(0, 10), 0);
+        assert_eq!(band_height(0, 0), 0);
+    }
+
+    #[test]
+    fn a_full_date_keeps_the_year() {
+        assert_eq!(full_date("2026-12-16T00:00:00+00:00"), "16/12/2026");
+    }
 }

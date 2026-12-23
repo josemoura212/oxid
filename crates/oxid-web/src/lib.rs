@@ -8,6 +8,11 @@
 pub mod account;
 pub mod api;
 pub mod app;
+pub mod clipboard;
 pub mod i18n;
+pub mod icon;
 pub mod inbox;
+pub mod shortener;
 pub mod storage;
+pub mod url;
+pub mod vault;

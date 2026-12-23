@@ -2208,6 +2208,7 @@ dependencies = [
  "leptos",
  "oxid-shared",
  "serde",
+ "wasm-bindgen-futures",
  "web-sys",
 ]
 

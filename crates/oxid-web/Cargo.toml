@@ -19,6 +19,7 @@ gloo-storage.workspace = true
 js-sys.workspace = true
 leptos = { workspace = true, features = ["csr"] }
 serde.workspace = true
+wasm-bindgen-futures.workspace = true
 web-sys.workspace = true
 
 [lints]

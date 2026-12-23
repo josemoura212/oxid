@@ -5,21 +5,21 @@ use std::{collections::HashMap, sync::Arc};
 use axum::{
     Json,
     extract::{Path, Query, State, rejection::JsonRejection},
+    http::StatusCode,
 };
 use oxid_shared::{
     ClickBreakdown, ClickPoint, ClickSlice, ClickStats, ImportRequest, ImportResponse, LinkPage,
-    MAX_IMPORT, MAX_URL_LEN, OverviewLink, OverviewStats, OwnedLink,
+    MAX_IMPORT, OverviewLink, OverviewStats, OwnedLink, UpdateLinkRequest,
 };
 use serde::Deserialize;
 use sqlx::types::chrono::{DateTime, Utc};
-use url::Url;
 
+use super::{code_id, named_url, shortcode, shorten::validate};
 use crate::{
-    analytics::{self, DateRange, TimePoint},
+    analytics::{self, DateRange, SeriesGroup, SinkError, TimePoint},
     auth::Session,
-    codec,
     error::AppError,
-    repo,
+    repo::{self, NameTarget},
     state::AppState,
 };
 
@@ -37,8 +37,9 @@ const MAX_STATS_DAYS: i64 = 30;
 const DAY_SECONDS: i64 = 86_400;
 
 /// How many of an owner's codes the overview pulls from Postgres — the size of
-/// the `IN` list the ClickHouse query then builds.
-const MAX_OVERVIEW_FETCH: i64 = 50;
+/// the `IN` list the ClickHouse queries then build. The breakdown repeats that
+/// list three times in one statement, and ClickHouse refuses a query over 256 KiB.
+const MAX_OVERVIEW_FETCH: i64 = 5_000;
 
 /// How many rows each ranked list shows. Five is what fits beside a chart
 /// without the lists becoming the screen; the tail is not interesting anyway,
@@ -48,7 +49,7 @@ const MAX_BREAKDOWN: u8 = 5;
 /// How many lines the overview chart actually draws, the busiest first. Beyond a
 /// handful a multi-line chart stops being readable, so the rest are folded away
 /// rather than crammed on.
-const MAX_OVERVIEW_LINKS: usize = 8;
+const MAX_OVERVIEW_LINKS: u8 = 8;
 
 /// The half-open window a `days` count maps to, `[now - days, now]`.
 ///
@@ -80,8 +81,7 @@ fn parse_cursor(raw: &str) -> Result<(DateTime<Utc>, i64), AppError> {
         .map_err(|_| invalid())?
         .with_timezone(&Utc);
 
-    let id = codec::resolve(code).ok_or_else(invalid)?;
-    let id = i64::try_from(id).map_err(|_| invalid())?;
+    let id = code_id(code).map_err(|_| invalid())?;
 
     Ok((created_at, id))
 }
@@ -106,24 +106,10 @@ pub(super) async fn list(
         rows.pop();
     }
 
-    let base = state.base_url.trim_end_matches('/');
-    let mut links = Vec::with_capacity(rows.len());
-
-    for row in rows {
-        let id =
-            u64::try_from(row.code_id).map_err(|_| AppError::Internal("row id is negative"))?;
-        let code = codec::shortcode(id)
-            .ok_or(AppError::Internal("row id outside the shortcode domain"))?;
-
-        links.push(OwnedLink {
-            short_url: format!("{base}/{code}"),
-            code,
-            long_url: row.long_url,
-            created_at: row.created_at.to_rfc3339(),
-            alias: None,
-            url_changed_at: None,
-        });
-    }
+    let links = rows
+        .into_iter()
+        .map(|row| owned_link(&state.base_url, row))
+        .collect::<Result<Vec<_>, _>>()?;
 
     // Built from the last row actually returned, so it points at the boundary
     // the client has seen rather than at the row that was peeked and dropped.
@@ -135,12 +121,77 @@ pub(super) async fn list(
     Ok(Json(LinkPage { links, next_cursor }))
 }
 
+/// One row as the client sees it.
+fn owned_link(base_url: &str, row: repo::OwnedCode) -> Result<OwnedLink, AppError> {
+    let code = shortcode(row.code_id)?;
+    let short_url = match (&row.host, &row.alias) {
+        (Some(host), Some(alias)) => named_url(host, alias),
+        _ => format!("{}/{code}", base_url.trim_end_matches('/')),
+    };
+
+    Ok(OwnedLink {
+        code,
+        short_url,
+        long_url: row.long_url,
+        created_at: row.created_at.to_rfc3339(),
+        alias: row.alias,
+        url_changed_at: row.url_changed_at.map(|at| at.to_rfc3339()),
+    })
+}
+
+/// Points one of the caller's named links at another URL.
+///
+/// A generated code, somebody else's link and a missing one all answer the same
+/// 404.
+pub(super) async fn retarget(
+    State(state): State<Arc<AppState>>,
+    session: Session,
+    Path(code): Path<String>,
+    payload: Result<Json<UpdateLinkRequest>, JsonRejection>,
+) -> Result<Json<OwnedLink>, AppError> {
+    let Json(payload) = payload.map_err(|err| AppError::InvalidBody(err.body_text()))?;
+    let url = validate(&payload.url)?;
+    let code_id = code_id(&code)?;
+
+    let url_id = repo::upsert_url(&state.db_pool, url.as_str()).await?;
+    let row = repo::retarget_alias(&state.db_pool, session.user_id, code_id, url_id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+
+    // Database first, then the cache: the other order would let a redirect in
+    // between cache the old destination again.
+    if let (Some(host), Some(alias)) = (&row.host, &row.alias) {
+        let target = NameTarget {
+            code_id,
+            long_url: row.long_url.clone(),
+        };
+        state.cache.set_name(host, alias, &target).await;
+    }
+
+    Ok(Json(owned_link(&state.base_url, row)?))
+}
+
+/// Removes one of the caller's named links. The name is free again afterwards.
+pub(super) async fn remove(
+    State(state): State<Arc<AppState>>,
+    session: Session,
+    Path(code): Path<String>,
+) -> Result<StatusCode, AppError> {
+    let (host, alias) = repo::delete_alias(&state.db_pool, session.user_id, code_id(&code)?)
+        .await?
+        .ok_or(AppError::NotFound)?;
+
+    state.cache.forget_name(&host, &alias).await;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// Claims a batch of URLs for the signed-in account.
 ///
 /// One request rather than one `POST /v1/shorten` per link, and that is the
-/// point: the write limit is five a second, so a browser replaying a list of
-/// twenty would stall and one of fifty would fail halfway — leaving an import
-/// that half happened, which is worse than one that did not.
+/// point: past its burst the write limit gives back one request every few
+/// seconds, so a browser replaying a list of fifty would fail halfway — leaving
+/// an import that half happened, which is worse than one that did not.
 ///
 /// Invalid URLs are counted, not rejected as a whole. The list comes from this
 /// browser's own history and may hold something the current validation no longer
@@ -160,27 +211,16 @@ pub(super) async fn import(
     let mut rejected = 0usize;
 
     for raw in &body.urls {
-        let Ok(url) = Url::parse(raw) else {
+        let Ok(url) = validate(raw) else {
             rejected = rejected.saturating_add(1);
             continue;
         };
-
-        let acceptable = matches!(url.scheme(), "http" | "https")
-            && url.has_host()
-            && url.as_str().len() <= MAX_URL_LEN;
-
-        if !acceptable {
-            rejected = rejected.saturating_add(1);
-            continue;
-        }
 
         let long_url = url.as_str();
         let url_id = repo::upsert_url(&state.db_pool, long_url).await?;
         let code_id = repo::upsert_code(&state.db_pool, url_id, Some(session.user_id)).await?;
 
-        let id = u64::try_from(code_id).map_err(|_| AppError::Internal("row id is negative"))?;
-        let code = codec::shortcode(id)
-            .ok_or(AppError::Internal("row id outside the shortcode domain"))?;
+        let code = shortcode(code_id)?;
 
         // Warm on write, same reasoning as `shorten`: whoever just imported a
         // list is about to look at it. Always owned — an import claims the code
@@ -210,8 +250,7 @@ pub(super) async fn stats(
     Path(code): Path<String>,
     Query(query): Query<StatsQuery>,
 ) -> Result<Json<ClickStats>, AppError> {
-    let id = codec::resolve(&code).ok_or(AppError::NotFound)?;
-    let code_id = i64::try_from(id).map_err(|_| AppError::NotFound)?;
+    let code_id = code_id(&code)?;
 
     if !repo::owns_code(&state.db_pool, code_id, session.user_id).await? {
         return Err(AppError::NotFound);
@@ -227,7 +266,7 @@ pub(super) async fn stats(
         .clicks
         .summary(&[code_id], range)
         .await
-        .map_err(|_| AppError::Internal("failed to read analytics"))?;
+        .map_err(|err| analytics_failed(&err))?;
 
     // Densified onto the day grid, exactly like the overview. The query returns
     // only the days that had clicks, so a link clicked once would otherwise arrive
@@ -252,7 +291,7 @@ pub(super) async fn stats(
         .clicks
         .breakdown(&[code_id], range, MAX_BREAKDOWN)
         .await
-        .map_err(|_| AppError::Internal("failed to read analytics"))?;
+        .map_err(|err| analytics_failed(&err))?;
 
     Ok(Json(ClickStats {
         total: summary.total,
@@ -265,6 +304,12 @@ pub(super) async fn stats(
             referrers: slices(breakdown.referrers),
         },
     }))
+}
+
+/// The client gets a fixed message, so the cause has to be written down here.
+fn analytics_failed(err: &SinkError) -> AppError {
+    tracing::error!(%err, "failed to read analytics");
+    AppError::Internal("failed to read analytics")
 }
 
 /// The wire shape of a ranked list. A function rather than three inline `map`s,
@@ -301,10 +346,10 @@ pub(super) async fn overview(
     let grid = day_grid(range);
     let days_iso: Vec<String> = grid.iter().map(|ts| iso_day(*ts)).collect();
 
-    let code_ids =
+    let owned =
         repo::list_owned_code_ids(&state.db_pool, session.user_id, MAX_OVERVIEW_FETCH).await?;
 
-    if code_ids.is_empty() {
+    if owned.is_empty() {
         return Ok(Json(OverviewStats {
             days: days_iso,
             total: 0,
@@ -314,11 +359,12 @@ pub(super) async fn overview(
         }));
     }
 
-    let mut groups = state
+    let code_ids: Vec<i64> = owned.iter().map(|link| link.code_id).collect();
+    let groups = state
         .clicks
-        .overview(&code_ids, range)
+        .overview(&code_ids, range, MAX_OVERVIEW_LINKS)
         .await
-        .map_err(|_| AppError::Internal("failed to read analytics"))?;
+        .map_err(|err| analytics_failed(&err))?;
 
     // Sequential for the same reason as `stats`: three queries racing buy
     // milliseconds on a dashboard nobody is holding a stopwatch to, and cost
@@ -327,35 +373,19 @@ pub(super) async fn overview(
         .clicks
         .summary(&code_ids, range)
         .await
-        .map_err(|_| AppError::Internal("failed to read analytics"))?;
+        .map_err(|err| analytics_failed(&err))?;
 
     let breakdown = state
         .clicks
         .breakdown(&code_ids, range, MAX_BREAKDOWN)
         .await
-        .map_err(|_| AppError::Internal("failed to read analytics"))?;
+        .map_err(|err| analytics_failed(&err))?;
 
-    // Busiest first, and only as many series as the chart can carry. The totals
-    // above are deliberately **not** truncated with it: they answer "how much
-    // traffic do I have", and a number that silently drops the ninth link would
-    // be wrong rather than abbreviated.
-    groups.sort_by_key(|group| std::cmp::Reverse(group.total));
-    groups.truncate(MAX_OVERVIEW_LINKS);
-
-    let mut links = Vec::with_capacity(groups.len());
-    for group in groups {
-        let id =
-            u64::try_from(group.code_id).map_err(|_| AppError::Internal("row id is negative"))?;
-        let code = codec::shortcode(id)
-            .ok_or(AppError::Internal("row id outside the shortcode domain"))?;
-
-        links.push(OverviewLink {
-            code,
-            alias: None,
-            total: group.total,
-            clicks: align_to_grid(&grid, &group.series),
-        });
-    }
+    // The series are cut to what the chart can carry, the totals above are
+    // deliberately **not**: they answer "how much traffic do I have", and a
+    // number that silently drops the ninth link would be wrong rather than
+    // abbreviated.
+    let links = overview_links(groups, &owned, &grid)?;
 
     Ok(Json(OverviewStats {
         days: days_iso,
@@ -369,6 +399,30 @@ pub(super) async fn overview(
             referrers: slices(breakdown.referrers),
         },
     }))
+}
+
+/// The chart's lines, busiest first.
+fn overview_links(
+    mut groups: Vec<SeriesGroup>,
+    owned: &[repo::OwnedId],
+    grid: &[i64],
+) -> Result<Vec<OverviewLink>, AppError> {
+    groups.sort_by_key(|group| std::cmp::Reverse(group.total));
+
+    groups
+        .into_iter()
+        .map(|group| {
+            shortcode(group.code_id).map(|code| OverviewLink {
+                code,
+                alias: owned
+                    .iter()
+                    .find(|link| link.code_id == group.code_id)
+                    .and_then(|link| link.alias.clone()),
+                total: group.total,
+                clicks: align_to_grid(grid, &group.series),
+            })
+        })
+        .collect()
 }
 
 /// One day-start as RFC 3339 — the wire format both dashboards use for the axis.

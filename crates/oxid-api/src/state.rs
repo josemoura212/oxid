@@ -10,7 +10,9 @@ use crate::{
     },
     cache::{self, Cache},
     configuration::Settings,
+    dns::Dns,
     email::Mailer,
+    http,
 };
 
 #[derive(Debug, Clone)]
@@ -27,6 +29,8 @@ pub struct AppState {
     /// Where the links in those messages point — the front end, which is not
     /// necessarily where the API lives.
     pub site_url: String,
+    /// Reads the TXT record that proves an account controls a custom domain.
+    pub dns: Dns,
     /// Whether an unconfirmed address may sign in. See
     /// [`crate::configuration::EmailSettings::require_confirmation`] for what
     /// turning it off costs.
@@ -112,6 +116,7 @@ impl AppState {
             tokens,
             mailer,
             site_url: settings.email.site_url.clone(),
+            dns: Dns::Https(http::client()),
             require_confirmation: settings.email.require_confirmation,
             clicks_tx,
             clicks,

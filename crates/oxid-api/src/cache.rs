@@ -1,6 +1,6 @@
 use redis::{AsyncCommands, Client, ExistenceCheck, SetExpiry, SetOptions, aio::ConnectionManager};
 
-use crate::configuration::CacheSettings;
+use crate::{configuration::CacheSettings, repo::NameTarget};
 
 /// Namespace prefix, so a future key type cannot collide with a shortcode.
 ///
@@ -18,6 +18,16 @@ const MISSING: &str = "\u{0}";
 const OWNED_FLAG: char = '1';
 /// First character of a stored positive value: this code is anonymous.
 const ANON_FLAG: char = '0';
+
+/// Names on custom domains have their own namespace, because they are the only
+/// mapping here that changes.
+const NAME_PREFIX: &str = "n1:";
+
+/// How long a name is served before Postgres is asked again.
+///
+/// Every edit writes through, so this only bounds the leftovers: a write that
+/// failed, or a reader that raced a removal and put the old value back.
+const NAME_TTL_SECONDS: u64 = 60;
 
 /// What the cache knows about a code. `None` from [`Cache::get`] means the cache
 /// has no opinion — go ask Postgres.
@@ -192,6 +202,75 @@ impl Cache {
             tracing::warn!(%err, code, "negative cache write failed");
         }
     }
+
+    /// There is no negative answer here, unlike [`Cache::get`]: a 404 on somebody's
+    /// own site always comes from Postgres.
+    pub async fn get_name(&self, host: &str, alias: &str) -> Option<NameTarget> {
+        let mut conn = self.conn.clone()?;
+        let value: Option<String> = match conn.get(name_key(host, alias)).await {
+            Ok(value) => value,
+            Err(err) => {
+                tracing::warn!(%err, host, alias, "cache read failed");
+                return None;
+            }
+        };
+
+        let target = value.as_deref().and_then(|value| {
+            let (code_id, long_url) = value.split_once(' ')?;
+            Some(NameTarget {
+                code_id: code_id.parse().ok()?,
+                long_url: long_url.to_owned(),
+            })
+        });
+
+        let outcome = if target.is_some() { "hit" } else { "miss" };
+        metrics::counter!("cache_lookups_total", "outcome" => outcome).increment(1);
+
+        target
+    }
+
+    /// After the name changed: replaces whatever is there.
+    pub async fn set_name(&self, host: &str, alias: &str, target: &NameTarget) {
+        self.write_name(host, alias, target, SetOptions::default())
+            .await;
+    }
+
+    /// After reading it from Postgres: `NX`, because an edit may have landed
+    /// between that query and this write, and the edit has to win.
+    pub async fn fill_name(&self, host: &str, alias: &str, target: &NameTarget) {
+        let options = SetOptions::default().conditional_set(ExistenceCheck::NX);
+        self.write_name(host, alias, target, options).await;
+    }
+
+    async fn write_name(&self, host: &str, alias: &str, target: &NameTarget, options: SetOptions) {
+        let Some(mut conn) = self.conn.clone() else {
+            return;
+        };
+
+        let value = format!("{} {}", target.code_id, target.long_url);
+        let options = options.with_expiration(SetExpiry::EX(NAME_TTL_SECONDS));
+
+        if let Err(err) = conn
+            .set_options::<_, _, ()>(name_key(host, alias), value, options)
+            .await
+        {
+            tracing::warn!(%err, host, alias, "cache write failed");
+        }
+    }
+
+    pub async fn forget_name(&self, host: &str, alias: &str) {
+        let Some(mut conn) = self.conn.clone() else {
+            return;
+        };
+
+        if let Err(err) = conn.del::<_, ()>(name_key(host, alias)).await {
+            tracing::warn!(%err, host, alias, "cache removal failed");
+        }
+    }
+}
+
+fn name_key(host: &str, alias: &str) -> String {
+    format!("{NAME_PREFIX}{host}/{alias}")
 }
 
 fn key(code: &str) -> String {

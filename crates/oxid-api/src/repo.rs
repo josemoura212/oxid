@@ -78,7 +78,7 @@ pub async fn upsert_code(
         r#"
         SELECT id
         FROM short_codes
-        WHERE url_id = $1 AND owner_id IS NOT DISTINCT FROM $2
+        WHERE url_id = $1 AND owner_id IS NOT DISTINCT FROM $2 AND domain_id IS NULL
         "#,
         url_id,
         owner_id
@@ -100,6 +100,9 @@ pub struct Resolved {
 ///
 /// One join, both sides by primary key. The cache absorbs almost all of this
 /// path, so the extra hop costs nothing at the volumes that matter.
+///
+/// Named links are left out: this result is cached with no expiry because a
+/// generated code never changes meaning, and a named one can.
 pub async fn resolve_code(pool: &PgPool, code_id: i64) -> Result<Option<Resolved>, sqlx::Error> {
     sqlx::query_as!(
         Resolved,
@@ -107,7 +110,7 @@ pub async fn resolve_code(pool: &PgPool, code_id: i64) -> Result<Option<Resolved
         SELECT u.long_url, (sc.owner_id IS NOT NULL) AS "owned!"
         FROM short_codes sc
         JOIN urls u ON u.id = sc.url_id
-        WHERE sc.id = $1
+        WHERE sc.id = $1 AND sc.domain_id IS NULL
         "#,
         code_id
     )
@@ -316,6 +319,10 @@ pub struct OwnedCode {
     pub code_id: i64,
     pub long_url: String,
     pub created_at: DateTime<Utc>,
+    /// Both present on a named link, both absent on a generated code.
+    pub host: Option<String>,
+    pub alias: Option<String>,
+    pub url_changed_at: Option<DateTime<Utc>>,
 }
 
 /// One page of an owner's codes, newest first.
@@ -343,9 +350,11 @@ pub async fn list_owned(
     sqlx::query_as!(
         OwnedCode,
         r#"
-        SELECT sc.id AS code_id, u.long_url, sc.created_at
+        SELECT sc.id AS "code_id!", u.long_url AS "long_url!", sc.created_at AS "created_at!",
+               d.host AS "host?", sc.alias, sc.url_changed_at
         FROM short_codes sc
         JOIN urls u ON u.id = sc.url_id
+        LEFT JOIN domains d ON d.id = sc.domain_id
         WHERE sc.owner_id = $1
           AND ($2::timestamptz IS NULL
                OR (sc.created_at, sc.id) < ($2::timestamptz, $3::bigint))
@@ -361,21 +370,27 @@ pub async fn list_owned(
     .await
 }
 
+#[derive(Debug)]
+pub struct OwnedId {
+    pub code_id: i64,
+    pub alias: Option<String>,
+}
+
 /// Just the ids of an owner's codes, newest first, for the overview.
 ///
-/// The overview asks ClickHouse for the daily series of every one of these at
-/// once, so the `limit` here bounds the `IN` list that query builds — not the
-/// number of lines the chart ends up drawing, which the handler trims further by
-/// click volume. Newest-first so a capped fetch keeps the links most likely to
-/// still be in the 30-day analytics window.
+/// The overview asks ClickHouse about all of these at once, so the `limit` here
+/// bounds the `IN` list those queries build — not the number of lines the chart
+/// ends up drawing, which is cut by click volume. Newest-first so a capped fetch
+/// keeps the links most likely to still be in the 30-day analytics window.
 pub async fn list_owned_code_ids(
     pool: &PgPool,
     owner_id: i64,
     limit: i64,
-) -> Result<Vec<i64>, sqlx::Error> {
-    sqlx::query_scalar!(
+) -> Result<Vec<OwnedId>, sqlx::Error> {
+    sqlx::query_as!(
+        OwnedId,
         r#"
-        SELECT id
+        SELECT id AS code_id, alias
         FROM short_codes
         WHERE owner_id = $1
         ORDER BY created_at DESC, id DESC
@@ -386,6 +401,250 @@ pub async fn list_owned_code_ids(
     )
     .fetch_all(pool)
     .await
+}
+
+// --- Custom domains ---
+
+#[derive(Debug)]
+pub struct Domain {
+    pub id: i64,
+    pub host: String,
+    pub verification_token: String,
+    pub reserved_names: Vec<String>,
+    pub verified_at: Option<DateTime<Utc>>,
+}
+
+/// Connects a domain to an account, or replaces the reserved names of one that is
+/// already connected. The token of an existing row is kept: its owner may have
+/// published it already.
+pub async fn upsert_domain(
+    pool: &PgPool,
+    owner_id: i64,
+    host: &str,
+    verification_token: &str,
+    reserved_names: &[String],
+) -> Result<Domain, sqlx::Error> {
+    sqlx::query_as!(
+        Domain,
+        r#"
+        INSERT INTO domains (owner_id, host, verification_token, reserved_names)
+        VALUES ($1, $2, $3, $4)
+        ON CONFLICT ON CONSTRAINT domains_owner_host_key
+            DO UPDATE SET reserved_names = EXCLUDED.reserved_names
+        RETURNING id, host, verification_token, reserved_names, verified_at
+        "#,
+        owner_id,
+        host,
+        verification_token,
+        reserved_names
+    )
+    .fetch_one(pool)
+    .await
+}
+
+pub async fn list_domains(pool: &PgPool, owner_id: i64) -> Result<Vec<Domain>, sqlx::Error> {
+    sqlx::query_as!(
+        Domain,
+        r#"
+        SELECT id, host, verification_token, reserved_names, verified_at
+        FROM domains
+        WHERE owner_id = $1
+        ORDER BY host
+        "#,
+        owner_id
+    )
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn find_domain(
+    pool: &PgPool,
+    owner_id: i64,
+    host: &str,
+) -> Result<Option<Domain>, sqlx::Error> {
+    sqlx::query_as!(
+        Domain,
+        r#"
+        SELECT id, host, verification_token, reserved_names, verified_at
+        FROM domains
+        WHERE owner_id = $1 AND host = $2
+        "#,
+        owner_id,
+        host
+    )
+    .fetch_optional(pool)
+    .await
+}
+
+/// Fails with a unique violation when another account already proved this host.
+pub async fn verify_domain(pool: &PgPool, id: i64) -> Result<DateTime<Utc>, sqlx::Error> {
+    sqlx::query_scalar!(
+        r#"
+        UPDATE domains
+        SET verified_at = COALESCE(verified_at, now())
+        WHERE id = $1
+        RETURNING verified_at AS "verified_at!"
+        "#,
+        id
+    )
+    .fetch_one(pool)
+    .await
+}
+
+/// Fails with a foreign key violation while the domain still has links.
+pub async fn delete_domain(pool: &PgPool, owner_id: i64, host: &str) -> Result<bool, sqlx::Error> {
+    let deleted = sqlx::query!(
+        r#"
+        DELETE FROM domains
+        WHERE owner_id = $1 AND host = $2
+        "#,
+        owner_id,
+        host
+    )
+    .execute(pool)
+    .await?;
+
+    Ok(deleted.rows_affected() > 0)
+}
+
+/// Claims a name on a domain. `None` when it already points somewhere else.
+///
+/// Two queries for the reason given in [`upsert_url`]. `DO NOTHING` names no
+/// constraint because two of them can refuse the row, and both mean the same.
+pub async fn claim_alias(
+    pool: &PgPool,
+    owner_id: i64,
+    url_id: i64,
+    domain_id: i64,
+    alias: &str,
+) -> Result<Option<i64>, sqlx::Error> {
+    let inserted = sqlx::query_scalar!(
+        r#"
+        INSERT INTO short_codes (owner_id, url_id, domain_id, alias)
+        VALUES ($1, $2, $3, $4)
+        ON CONFLICT DO NOTHING
+        RETURNING id
+        "#,
+        owner_id,
+        url_id,
+        domain_id,
+        alias
+    )
+    .fetch_optional(pool)
+    .await?;
+
+    if inserted.is_some() {
+        return Ok(inserted);
+    }
+
+    sqlx::query_scalar!(
+        r#"
+        SELECT id
+        FROM short_codes
+        WHERE domain_id = $1 AND alias = $2 AND url_id = $3
+        "#,
+        domain_id,
+        alias,
+        url_id
+    )
+    .fetch_optional(pool)
+    .await
+}
+
+/// Where a name on a custom domain leads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NameTarget {
+    pub code_id: i64,
+    pub long_url: String,
+}
+
+#[derive(Debug)]
+pub enum NameLookup {
+    /// No verified domain answers for this host.
+    NotCustom,
+    /// The domain is ours to answer and has no link under this name.
+    Unknown,
+    Found(NameTarget),
+}
+
+pub async fn resolve_alias(
+    pool: &PgPool,
+    host: &str,
+    alias: &str,
+) -> Result<NameLookup, sqlx::Error> {
+    let row = sqlx::query!(
+        r#"
+        SELECT sc.id AS "code_id?", u.long_url AS "long_url?"
+        FROM domains d
+        LEFT JOIN short_codes sc ON sc.domain_id = d.id AND sc.alias = $2
+        LEFT JOIN urls u ON u.id = sc.url_id
+        WHERE d.host = $1 AND d.verified_at IS NOT NULL
+        "#,
+        host,
+        alias
+    )
+    .fetch_optional(pool)
+    .await?;
+
+    Ok(match row {
+        None => NameLookup::NotCustom,
+        Some(row) => match (row.code_id, row.long_url) {
+            (Some(code_id), Some(long_url)) => NameLookup::Found(NameTarget { code_id, long_url }),
+            _ => NameLookup::Unknown,
+        },
+    })
+}
+
+/// Points a named link at another URL. `None` when the code is not a named link of
+/// this account.
+///
+/// Setting the destination it already has is not a change, so it leaves
+/// `url_changed_at` alone.
+pub async fn retarget_alias(
+    pool: &PgPool,
+    owner_id: i64,
+    code_id: i64,
+    url_id: i64,
+) -> Result<Option<OwnedCode>, sqlx::Error> {
+    sqlx::query_as!(
+        OwnedCode,
+        r#"
+        UPDATE short_codes sc
+        SET url_id = u.id,
+            url_changed_at = CASE WHEN sc.url_id = u.id THEN sc.url_changed_at ELSE now() END
+        FROM domains d, urls u
+        WHERE sc.id = $1 AND sc.owner_id = $2 AND d.id = sc.domain_id AND u.id = $3
+        RETURNING sc.id AS code_id, u.long_url, sc.created_at,
+                  d.host AS "host?", sc.alias, sc.url_changed_at
+        "#,
+        code_id,
+        owner_id,
+        url_id
+    )
+    .fetch_optional(pool)
+    .await
+}
+
+/// Removes a named link, returning the host and name to drop from the cache.
+pub async fn delete_alias(
+    pool: &PgPool,
+    owner_id: i64,
+    code_id: i64,
+) -> Result<Option<(String, String)>, sqlx::Error> {
+    let deleted = sqlx::query!(
+        r#"
+        DELETE FROM short_codes sc
+        USING domains d
+        WHERE sc.id = $1 AND sc.owner_id = $2 AND d.id = sc.domain_id
+        RETURNING d.host, sc.alias AS "alias!"
+        "#,
+        code_id,
+        owner_id
+    )
+    .fetch_optional(pool)
+    .await?;
+
+    Ok(deleted.map(|row| (row.host, row.alias)))
 }
 
 // --- API tokens ---

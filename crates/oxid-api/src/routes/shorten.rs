@@ -4,17 +4,27 @@ use axum::{
     Json,
     extract::{State, rejection::JsonRejection},
 };
-use oxid_shared::{MAX_URL_LEN, ShortenRequest, ShortenResponse};
+use oxid_shared::{MAX_URL_LEN, ShortenRequest, ShortenResponse, is_valid_alias};
 use url::Url;
 
-use crate::{auth::MaybeSession, codec, error::AppError, repo, state::AppState};
+use super::{named_url, shortcode};
+use crate::{
+    auth::MaybeSession,
+    error::AppError,
+    repo::{self, NameTarget},
+    state::AppState,
+};
 
 /// Parsing alone is not enough: `javascript:alert(1)` and `file:///etc/passwd`
 /// are syntactically valid URLs. Without pinning the scheme, the shortener
 /// becomes an XSS vector wearing a trusted domain.
 const ALLOWED_SCHEMES: [&str; 2] = ["http", "https"];
 
-fn validate(raw: &str) -> Result<Url, AppError> {
+/// Names no custom domain can use: both are routes of this service.
+const RESERVED_NAMES: [&str; 2] = ["v1", "health"];
+
+/// The one gate every destination goes through before it is stored.
+pub(super) fn validate(raw: &str) -> Result<Url, AppError> {
     let url = Url::parse(raw).map_err(|_| AppError::InvalidUrl("could not parse url"))?;
 
     if !ALLOWED_SCHEMES.contains(&url.scheme()) {
@@ -60,16 +70,28 @@ pub(super) async fn shorten(
     // `https://a.com/` hash to one row instead of two.
     let long_url = url.as_str();
 
+    let response = match (&payload.domain, &payload.alias) {
+        (None, None) => generated(&state, long_url, owner_id).await?,
+        (Some(domain), Some(alias)) => named(&state, long_url, owner_id, domain, alias).await?,
+        _ => return Err(AppError::InvalidInput("domain and alias go together")),
+    };
+
+    Ok(Json(response))
+}
+
+/// A link with a generated code, on the service's own domain.
+async fn generated(
+    state: &AppState,
+    long_url: &str,
+    owner_id: Option<i64>,
+) -> Result<ShortenResponse, AppError> {
     // Two steps, no transaction. If the first commits and the second fails, the
     // leftover is a URL with no code — invisible, harmless, and reused by the
     // next attempt. A transaction would cost more on the write path to prevent
     // litter that costs nothing.
     let url_id = repo::upsert_url(&state.db_pool, long_url).await?;
     let code_id = repo::upsert_code(&state.db_pool, url_id, owner_id).await?;
-
-    let id = u64::try_from(code_id).map_err(|_| AppError::Internal("row id is negative"))?;
-    let code =
-        codec::shortcode(id).ok_or(AppError::Internal("row id outside the shortcode domain"))?;
+    let code = shortcode(code_id)?;
 
     // Populate on write, not only on read miss: whoever just created the link is
     // about to click it, so this turns a guaranteed miss into a hit. The cached
@@ -82,9 +104,52 @@ pub(super) async fn shorten(
 
     let short_url = format!("{}/{code}", state.base_url.trim_end_matches('/'));
 
-    Ok(Json(ShortenResponse {
+    Ok(ShortenResponse {
         code,
         short_url,
         long_url: long_url.to_owned(),
-    }))
+    })
+}
+
+/// A link with a chosen name, on a domain the account has proved.
+async fn named(
+    state: &AppState,
+    long_url: &str,
+    owner_id: Option<i64>,
+    domain: &str,
+    alias: &str,
+) -> Result<ShortenResponse, AppError> {
+    let owner_id = owner_id.ok_or(AppError::Unauthorized)?;
+
+    // One answer for missing, somebody else's and unverified, so this cannot be
+    // used to learn which domains are connected.
+    let domain = repo::find_domain(&state.db_pool, owner_id, domain)
+        .await?
+        .filter(|domain| domain.verified_at.is_some())
+        .ok_or(AppError::NotFound)?;
+
+    if !is_valid_alias(alias) {
+        return Err(AppError::InvalidInput("name is not valid"));
+    }
+    if RESERVED_NAMES.contains(&alias) || domain.reserved_names.iter().any(|name| name == alias) {
+        return Err(AppError::AliasTaken);
+    }
+
+    let url_id = repo::upsert_url(&state.db_pool, long_url).await?;
+    let code_id = repo::claim_alias(&state.db_pool, owner_id, url_id, domain.id, alias)
+        .await?
+        .ok_or(AppError::AliasTaken)?;
+    let code = shortcode(code_id)?;
+
+    let target = NameTarget {
+        code_id,
+        long_url: long_url.to_owned(),
+    };
+    state.cache.set_name(&domain.host, alias, &target).await;
+
+    Ok(ShortenResponse {
+        code,
+        short_url: named_url(&domain.host, alias),
+        long_url: target.long_url,
+    })
 }

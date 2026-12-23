@@ -24,6 +24,7 @@ use oxid::{
     },
     cache::Cache,
     configuration::{CacheSettings, RateLimitSettings},
+    dns::Dns,
     email::Mailer,
     routes,
     state::AppState,
@@ -93,6 +94,7 @@ async fn state(pool: &PgPool) -> Arc<AppState> {
         // reads -- to addresses that do not exist.
         mailer: Mailer::disabled(),
         site_url: BASE_URL.to_owned(),
+        dns: Dns::Fixed(Vec::new()),
         require_confirmation: true,
         base_url: BASE_URL.to_owned(),
         clicks: ClickSink::disabled(),
@@ -360,6 +362,7 @@ async fn the_session_cookie_is_hardened(pool: PgPool) {
         // reads -- to addresses that do not exist.
         mailer: Mailer::disabled(),
         site_url: BASE_URL.to_owned(),
+        dns: Dns::Fixed(Vec::new()),
         require_confirmation: true,
         base_url: BASE_URL.to_owned(),
         clicks: ClickSink::disabled(),
@@ -549,6 +552,7 @@ async fn logout_all_revokes_every_device(pool: PgPool) {
         tokens: OneTimeTokens::with_namespace(conn, &ns),
         mailer: Mailer::disabled(),
         site_url: BASE_URL.to_owned(),
+        dns: Dns::Fixed(Vec::new()),
         require_confirmation: true,
         base_url: BASE_URL.to_owned(),
         clicks: ClickSink::disabled(),

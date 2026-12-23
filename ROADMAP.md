@@ -1005,6 +1005,8 @@ Uma conta conecta um domínio, prova que é dela e cria links com o nome que qui
 - [x] Limites: 5 domínios por conta, 40 caracteres no nome, 100 nomes reservados por domínio
 - [x] A API cadastra o domínio provado na Cloudflare e o remove ao desconectar; `live` diz se
       ele já abre. Teto de 100 no total, que é o incluído no plano
+- [x] As 100 vagas são divididas: até 5 endereços por domínio registrado, somando as contas, e
+      a vaga de quem não aponta o domínio em 7 dias passa adiante quando falta lugar
 - [ ] Borda para domínio de terceiros ligada em produção: certificado e rota por host
 
 🎯 Provo um domínio, crio um nome, mudo o destino e o clique seguinte já vai para o novo.

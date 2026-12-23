@@ -239,7 +239,12 @@ conta de quem hospeda o serviço.
 | `APP_EDGE__ZONE_ID` | a zona com o Cloudflare for SaaS ligado |
 | `APP_EDGE__ORIGIN` | host com proxy nessa zona que chega a este serviço, como `customers.example.com` |
 
-O serviço para de cadastrar ao chegar a 100 domínios, que é o incluído no plano.
+O serviço mantém até 100 domínios, que é o incluído no plano, e até 5 endereços do mesmo
+domínio registrado, somando todas as contas. Passou de um dos limites, o novo fica com a vaga
+de um endereço cadastrado há uma semana ou mais que não aponta para cá, a começar pelos que
+nunca apontaram. Sem nenhum para substituir, a conferência responde `409` no limite por domínio
+e `503` no total. O dono do endereço substituído mantém a prova, e outra conferência cadastra
+de novo quando houver vaga.
 
 O domínio segue o registro TXT. Se ele mudar de dono, a conferência do novo dono
 passa o domínio para a conta dele assim que o registro anterior some, e os nomes da

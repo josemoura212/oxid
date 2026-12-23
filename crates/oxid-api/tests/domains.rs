@@ -40,7 +40,10 @@ use oxid::{
 use oxid_shared::{DomainSummary, LinkPage, OwnedLink, ShortenResponse};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use sqlx::PgPool;
+use sqlx::{
+    PgPool,
+    types::chrono::{DateTime, Utc},
+};
 use tower::ServiceExt;
 
 const BASE_URL: &str = "https://oxid.test";
@@ -555,6 +558,7 @@ struct FakeHost {
     sent: Registration,
     status: &'static str,
     certificate: &'static str,
+    created_at: String,
 }
 
 #[derive(Clone, Deserialize)]
@@ -592,6 +596,7 @@ async fn cdn_list(
                 "hostname": host.sent.hostname,
                 "status": host.status,
                 "ssl": { "status": host.certificate },
+                "created_at": host.created_at,
             })
         })
         .collect();
@@ -612,8 +617,36 @@ async fn cdn_register(State(cdn): State<Cdn>, Json(sent): Json<Registration>) ->
         sent,
         status: "pending",
         certificate: "initializing",
+        created_at: days_ago(0),
     });
     StatusCode::CREATED
+}
+
+fn days_ago(days: u64) -> String {
+    let age = Duration::from_hours(days.saturating_mul(24));
+    DateTime::<Utc>::from(SystemTime::now().checked_sub(age).unwrap()).to_rfc3339()
+}
+
+/// Puts a host there without going through the service.
+fn hold(cdn: &Cdn, host: &str, status: &'static str, created_at: String) {
+    cdn.lock().unwrap().hosts.push(FakeHost {
+        sent: Registration {
+            hostname: host.to_owned(),
+            custom_origin_server: String::new(),
+            ssl: Value::Null,
+        },
+        status,
+        certificate: "active",
+        created_at,
+    });
+}
+
+fn held(cdn: &Cdn) -> Vec<String> {
+    let cdn = cdn.lock().unwrap();
+    cdn.hosts
+        .iter()
+        .map(|host| host.sent.hostname.clone())
+        .collect()
 }
 
 async fn cdn_recheck(State(cdn): State<Cdn>, Path(_id): Path<String>) -> StatusCode {
@@ -745,6 +778,67 @@ async fn a_full_or_failing_edge_is_said_and_keeps_the_proof(pool: PgPool) {
     let failed = verify(&app, &owner, HOST).await;
     assert_eq!(failed.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(disconnect(&app, &owner).await, StatusCode::NO_CONTENT);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_full_edge_gives_the_place_of_the_oldest_abandoned_domain(pool: PgPool) {
+    let owner = account(&pool, "ana@example.com").await;
+    let (cdn, edge) = fake_cdn().await;
+    let app = managed(&pool, &owner, edge).await;
+    cdn.lock().unwrap().others = 100;
+    hold(&cdn, "working.example.net", "active", days_ago(90));
+    hold(&cdn, "new.example.net", "pending", days_ago(6));
+    hold(&cdn, "renewing.example.net", "active", days_ago(90));
+    cdn.lock().unwrap().hosts[2].certificate = "pending_validation";
+
+    let full = verify(&app, &owner, HOST).await;
+    assert_eq!(full.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    hold(&cdn, "left.example.net", "moved", days_ago(60));
+    hold(&cdn, "never.example.net", "pending", days_ago(30));
+    assert_eq!(verify(&app, &owner, HOST).await.status(), StatusCode::OK);
+    assert_eq!(
+        held(&cdn),
+        [
+            "working.example.net",
+            "new.example.net",
+            "renewing.example.net",
+            "left.example.net",
+            HOST
+        ]
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn one_site_cannot_take_the_whole_edge(pool: PgPool) {
+    let owner = account(&pool, "ana@example.com").await;
+    let (cdn, edge) = fake_cdn().await;
+    let app = managed(&pool, &owner, edge).await;
+    hold(&cdn, "a.example.com", "active", days_ago(90));
+    hold(&cdn, "b.example.com", "active", days_ago(90));
+    hold(&cdn, "c.d.example.com", "active", days_ago(90));
+    hold(&cdn, "example.com", "pending", days_ago(1));
+    hold(&cdn, "abandoned.example.com", "pending", days_ago(30));
+    hold(&cdn, "abandoned.example.net", "pending", days_ago(60));
+
+    assert_eq!(verify(&app, &owner, HOST).await.status(), StatusCode::OK);
+    assert_eq!(
+        held(&cdn),
+        [
+            "a.example.com",
+            "b.example.com",
+            "c.d.example.com",
+            "example.com",
+            "abandoned.example.net",
+            HOST
+        ]
+    );
+
+    cdn.lock().unwrap().hosts.pop();
+    hold(&cdn, "e.example.com", "active", days_ago(90));
+    let crowded = verify(&app, &owner, HOST).await;
+    assert_eq!(crowded.status(), StatusCode::CONFLICT);
+    assert!(listed(&app, &owner).await.verified_at.is_some());
 }
 
 #[sqlx::test(migrations = "../../migrations")]

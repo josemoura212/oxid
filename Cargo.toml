@@ -53,6 +53,9 @@ sha2 = "0.11.3"
 # converting at every call site.
 time = "0.3.44"
 config = { version = "0.15.27", default-features = false, features = ["yaml"] }
+# Tells `shop.com.br` from `com.br`: how many labels make a domain somebody owns is a
+# list, not a rule.
+psl = "2.1.283"
 redis = { version = "1.8.5", default-features = false, features = [
     "tokio-comp",
     "tokio-rustls-comp",

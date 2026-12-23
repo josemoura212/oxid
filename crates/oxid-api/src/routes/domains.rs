@@ -13,6 +13,7 @@ use url::Host;
 
 use crate::{
     auth::{Session, random_hex},
+    edge::EdgeError,
     error::{AppError, is_foreign_key_violation, is_unique_violation},
     repo::{self, Domain},
     state::AppState,
@@ -165,6 +166,9 @@ pub(super) async fn verify(
     };
 
     let live = edge.open(&domain.host).await.map_err(|err| {
+        if matches!(err, EdgeError::Crowded) {
+            return AppError::DomainCrowded;
+        }
         tracing::error!(%err, host = domain.host, "could not open the domain at the edge");
         AppError::Unavailable
     })?;

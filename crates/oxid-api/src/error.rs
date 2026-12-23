@@ -64,6 +64,9 @@ pub enum AppError {
     #[error("this domain still has links: remove them first")]
     DomainInUse,
 
+    #[error("too many addresses of this domain are connected: remove one first")]
+    DomainCrowded,
+
     #[error("{0}")]
     InvalidInput(&'static str),
 
@@ -100,9 +103,11 @@ impl AppError {
             // 401 for both: no session and bad credentials are the same answer
             // to the client, and 403 would imply the caller is known.
             Self::Unauthorized | Self::InvalidCredentials => StatusCode::UNAUTHORIZED,
-            Self::EmailTaken | Self::AliasTaken | Self::DomainTaken | Self::DomainInUse => {
-                StatusCode::CONFLICT
-            }
+            Self::EmailTaken
+            | Self::AliasTaken
+            | Self::DomainTaken
+            | Self::DomainInUse
+            | Self::DomainCrowded => StatusCode::CONFLICT,
             Self::Overloaded | Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
             Self::Database(err) if is_check_violation(err) => StatusCode::BAD_REQUEST,
             // 503, so a caller can tell "the link does not exist" from "nobody
@@ -134,6 +139,7 @@ impl AppError {
             Self::AliasTaken => "https://oxid.uk/problems/alias-taken",
             Self::DomainTaken => "https://oxid.uk/problems/domain-taken",
             Self::DomainInUse => "https://oxid.uk/problems/domain-in-use",
+            Self::DomainCrowded => "https://oxid.uk/problems/domain-crowded",
             Self::Overloaded => "https://oxid.uk/problems/overloaded",
             Self::Unavailable => "https://oxid.uk/problems/unavailable",
             Self::InvalidInput(_) => "https://oxid.uk/problems/invalid-input",
@@ -162,6 +168,7 @@ impl AppError {
             Self::AliasTaken => "Name already taken",
             Self::DomainTaken => "Domain already connected",
             Self::DomainInUse => "Domain in use",
+            Self::DomainCrowded => "Too many addresses of one domain",
             Self::Overloaded => "Temporarily overloaded",
             Self::Unavailable => "Temporarily unavailable",
             Self::InvalidInput(_) => "Invalid input",
@@ -191,9 +198,11 @@ impl AppError {
             Self::Overloaded | Self::Unavailable => "try again in a moment".to_owned(),
             // Both spellings of the same failure quote `MAX_URL_LEN`, so the
             // number in the message cannot drift away from the number enforced.
-            Self::UrlTooLong | Self::AliasTaken | Self::DomainTaken | Self::DomainInUse => {
-                self.to_string()
-            }
+            Self::UrlTooLong
+            | Self::AliasTaken
+            | Self::DomainTaken
+            | Self::DomainInUse
+            | Self::DomainCrowded => self.to_string(),
             Self::Database(err) if is_check_violation(err) => {
                 format!("url exceeds the maximum length of {MAX_URL_LEN} characters")
             }

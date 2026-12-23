@@ -1,9 +1,11 @@
 //! The CDN in front of the service, which only answers for a customer's domain once
 //! the domain is registered there: Cloudflare for `SaaS`, custom hostnames.
 
+use oxid_shared::MAX_DOMAINS;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sqlx::types::chrono::{DateTime, Utc};
 use thiserror::Error;
 
 use crate::{configuration::EdgeSettings, http};
@@ -12,6 +14,9 @@ pub const CLOUDFLARE: &str = "https://api.cloudflare.com/client/v4";
 
 /// What the plan includes. Every host past this one is billed monthly.
 const MAX_HOSTS: u64 = 100;
+
+/// How long a host may stay unopened before another domain can have its place.
+const SETUP_DAYS: i64 = 7;
 
 #[derive(Debug, Error)]
 pub enum EdgeError {
@@ -23,6 +28,9 @@ pub enum EdgeError {
 
     #[error("the edge already holds {MAX_HOSTS} domains")]
     Full,
+
+    #[error("the edge already holds {MAX_DOMAINS} hosts of this site")]
+    Crowded,
 }
 
 #[derive(Clone)]
@@ -60,6 +68,8 @@ struct Registered {
     hostname: String,
     status: String,
     ssl: Option<Certificate>,
+    #[serde(default)]
+    created_at: String,
 }
 
 #[derive(Deserialize)]
@@ -72,6 +82,26 @@ impl Registered {
         matches!(self.status.as_str(), "active" | "active_redeploying")
             && self.ssl.as_ref().is_some_and(|ssl| ssl.status == "active")
     }
+
+    /// When it was registered, for a host that never pointed here or no longer does.
+    ///
+    /// The certificate has no say: a working domain is between two of them while one
+    /// is renewed.
+    fn abandoned_since(&self) -> Option<DateTime<Utc>> {
+        let created = DateTime::parse_from_rfc3339(&self.created_at)
+            .ok()?
+            .to_utc();
+
+        (matches!(self.status.as_str(), "pending" | "moved")
+            && Utc::now().signed_duration_since(created).num_days() >= SETUP_DAYS)
+            .then_some(created)
+    }
+}
+
+/// The part of a host somebody had to register: `example.com.br` for
+/// `go.example.com.br`.
+fn site(host: &str) -> &str {
+    psl::domain_str(host).unwrap_or(host)
 }
 
 fn certificate() -> Value {
@@ -115,8 +145,7 @@ impl Edge {
 
     pub async fn close(&self, host: &str) -> Result<(), EdgeError> {
         if let Some(known) = self.find(host).await? {
-            self.send(self.http.delete(format!("{}/{}", self.hosts_url, known.id)))
-                .await?;
+            self.remove(&known).await?;
         }
 
         Ok(())
@@ -134,9 +163,7 @@ impl Edge {
     }
 
     async fn register(&self, host: &str) -> Result<(), EdgeError> {
-        if self.list("").await?.result_info.total_count >= MAX_HOSTS {
-            return Err(EdgeError::Full);
-        }
+        self.make_room(host).await?;
 
         // The origin is named even when the zone has a default one: the default is
         // asked for the customer's own host in the TLS handshake, and it has no
@@ -147,6 +174,44 @@ impl Edge {
             "ssl": certificate(),
         })))
         .await?;
+
+        Ok(())
+    }
+
+    /// Checks that `host` fits, taking the place of an abandoned one if it has to.
+    ///
+    /// The limit per account is not enough to share the edge: names under one domain
+    /// are free to make, and so are accounts.
+    async fn make_room(&self, host: &str) -> Result<(), EdgeError> {
+        let held = self.list(&format!("?per_page={MAX_HOSTS}")).await?;
+
+        let neighbours: Vec<&Registered> = held
+            .result
+            .iter()
+            .filter(|known| site(&known.hostname) == site(host))
+            .collect();
+        let (candidates, refusal) = if neighbours.len() >= MAX_DOMAINS {
+            (neighbours, EdgeError::Crowded)
+        } else if held.result_info.total_count >= MAX_HOSTS {
+            (held.result.iter().collect(), EdgeError::Full)
+        } else {
+            return Ok(());
+        };
+
+        // One that used to work goes last: its DNS may be back in an hour.
+        let (_, oldest) = candidates
+            .into_iter()
+            .filter_map(|known| Some(((known.status == "moved", known.abandoned_since()?), known)))
+            .min_by_key(|(order, _)| *order)
+            .ok_or(refusal)?;
+        tracing::info!(host = oldest.hostname, "abandoned domain gave its place");
+
+        self.remove(oldest).await
+    }
+
+    async fn remove(&self, known: &Registered) -> Result<(), EdgeError> {
+        self.send(self.http.delete(format!("{}/{}", self.hosts_url, known.id)))
+            .await?;
 
         Ok(())
     }
@@ -178,8 +243,15 @@ impl Edge {
 mod tests {
     use secrecy::SecretString;
 
-    use super::{CLOUDFLARE, Edge};
+    use super::{CLOUDFLARE, Edge, site};
     use crate::configuration::EdgeSettings;
+
+    #[test]
+    fn a_site_is_what_somebody_had_to_register() {
+        assert_eq!(site("a.b.example.com"), "example.com");
+        assert_eq!(site("go.loja.com.br"), "loja.com.br");
+        assert_eq!(site("outra.com.br"), "outra.com.br");
+    }
 
     #[test]
     fn debug_never_prints_the_token() {

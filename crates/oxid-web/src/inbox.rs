@@ -1,15 +1,8 @@
 //! The two screens a link from an e-mail opens.
 //!
-//! Both arrive on the site root, as `/#verify=…` and `/#reset=…`, because this
-//! front end has no router and nginx deliberately refuses to serve `index.html`
-//! for unknown paths. A catch-all fallback there would answer 200 for a shortcode
-//! that reached the wrong service, hiding the misrouting behind a blank page.
-//!
-//! **The fragment rather than the query, and that is not cosmetic.** A fragment
-//! never leaves the browser. In the query, every click wrote the token into the
-//! nginx access log in plain text, and a reset token survives the click, because
-//! opening only checks it. Reading pod logs was enough to take an account over
-//! before the person finished typing their new password.
+//! The token rides the fragment (`/#verify=…`, `/#reset=…`), never the query or a
+//! path: a query lands in the access log, where an unspent reset token is enough to
+//! take the account over, and nginx serves no `index.html` for unknown paths.
 
 use js_sys::JsString;
 use leptos::{html, prelude::*};
@@ -29,11 +22,7 @@ pub enum Arrival {
     Reset(String),
 }
 
-/// Reads the fragment the page was opened with.
-///
-/// Returns `None` for an ordinary visit, which is almost every visit. A malformed
-/// or empty token reads as `None` too: an empty string would open the screen and
-/// then fail against the server for a reason nobody could act on.
+/// Reads the page's fragment. An empty token is `None`: its screen could only fail.
 pub fn arrival() -> Option<Arrival> {
     pick(&web_sys::window()?.location().hash().ok()?)
 }
@@ -42,9 +31,8 @@ pub fn arrival() -> Option<Arrival> {
 fn pick(fragment: &str) -> Option<Arrival> {
     let pairs = fragment.strip_prefix('#').unwrap_or(fragment);
 
-    // `filter_map` rather than `?` on the split. Written with `?`, a pair with no
-    // `=` in it returned `None` from the whole function, so `#ref&verify=abc`
-    // silently dropped a valid link.
+    // `filter_map`, not `?`: a pair with no `=` (`#ref&verify=abc`) must not drop
+    // the whole link.
     pairs
         .split('&')
         .filter_map(|pair| pair.split_once('='))
@@ -62,11 +50,7 @@ fn pick(fragment: &str) -> Option<Arrival> {
         })
 }
 
-/// Drops the token from the address bar without reloading.
-///
-/// A fragment never reaches a server, so this is not about logs. It is about the
-/// copy that survives locally: browser history, session restore, and whatever
-/// gets pasted when someone copies the address to ask for help.
+/// Keeps the token out of history, session restore and a copied address.
 fn clear_query() {
     let Some(window) = web_sys::window() else {
         return;
@@ -108,7 +92,6 @@ fn SignInButton(
     }
 }
 
-/// The link did its job, and signing in is what comes next.
 #[component]
 fn Finished(
     #[prop(into)] message: Signal<String>,
@@ -124,7 +107,6 @@ fn Finished(
     }
 }
 
-/// Why the link did not work, and the way on from there.
 #[component]
 fn Refusal(
     failure: Failure,
@@ -193,9 +175,7 @@ pub fn VerifyScreen(
         async move {
             match api::verify_email(token).await {
                 Ok(()) => {
-                    // Only on success. Clearing after a network failure would take
-                    // the token out of the URL without having spent it, so a
-                    // refresh could not retry.
+                    // Only on success: otherwise a refresh could not retry.
                     clear_query();
                     state.set(Verifying::Done);
                 }
@@ -203,8 +183,6 @@ pub fn VerifyScreen(
             }
         }
     });
-    // On mount rather than behind a button: clicking the link in the message was
-    // already the decision.
     spend.dispatch(());
 
     view! {
@@ -339,8 +317,6 @@ fn ResetForm(
                     class="input"
                     type="password"
                     name="password"
-                    // Tells a password manager this is a change, so it offers to
-                    // update rather than fill.
                     autocomplete="new-password"
                     minlength=MIN_PASSWORD_LEN.to_string()
                     required
@@ -382,11 +358,8 @@ fn ResetForm(
     }
 }
 
-/// Checks a reset link on open, and spends it on save.
-///
-/// **Two steps on purpose.** Consuming the token when the page loads would kill
-/// the link before anyone typed anything: a refresh, a second tab, or a mail
-/// client that pre-fetches links would each be enough.
+/// Checks a reset link on open and spends it only on save: spending on open lets a
+/// refresh or a mail client's prefetch kill it.
 #[component]
 pub fn ResetScreen(
     token: String,
@@ -480,9 +453,6 @@ mod tests {
         assert_eq!(pick("#reset=abc"), Some(Arrival::Reset("abc".to_owned())));
     }
 
-    /// The bug this replaced: written with `?` on the split, a pair without an
-    /// `=` returned `None` for the whole fragment, so a bare flag before ours threw
-    /// away a valid link.
     #[test]
     fn a_valueless_pair_does_not_swallow_the_rest() {
         assert_eq!(

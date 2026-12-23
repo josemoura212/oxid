@@ -1,9 +1,5 @@
-//! Two locales, one catalogue, no dependency.
-//!
-//! `leptos_i18n` buys Fluent, plurals and interpolation; with two languages a
-//! `match` costs less and reads plainly. The moment real plural
-//! rules or date formatting show up, that trade flips — see `ROADMAP.md`,
-//! stage 5.3.
+//! Two locales, one catalogue, no dependency. `leptos_i18n` pays off once real
+//! plural rules or date formatting show up.
 
 use gloo_storage::{LocalStorage, Storage};
 use leptos::logging;
@@ -169,7 +165,6 @@ pub struct Strings {
     pub copy_failed: &'static str,
     pub domains_title: &'static str,
 
-    // Failures the server names, in the reader's language. See `Locale::failure`.
     pub error_unreachable: &'static str,
     pub error_too_many: &'static str,
     pub error_server: &'static str,
@@ -228,7 +223,6 @@ pub struct Strings {
     pub check_inbox_title: &'static str,
     pub check_inbox_body: &'static str,
     pub resend: &'static str,
-    /// On the sign-in form, always visible: see `CredentialsLinks`.
     pub resend_hint: &'static str,
     pub resend_sent: &'static str,
     pub back_to_sign_in: &'static str,
@@ -256,8 +250,7 @@ pub struct Strings {
     pub tokens_name_placeholder: &'static str,
     pub tokens_create: &'static str,
     pub tokens_creating: &'static str,
-    /// The sentence that has to land before the screen is left: the secret is not
-    /// recoverable, so "copy it now" is the whole instruction.
+    /// Must say the secret cannot be shown again.
     pub tokens_secret_warning: &'static str,
     pub tokens_revoke: &'static str,
     pub tokens_never_used: &'static str,
@@ -280,10 +273,8 @@ pub struct Strings {
     pub loaded: &'static str,
     pub remove_confirm: &'static str,
 
-    // The form.
     pub shorten_named_turn: &'static str,
 
-    // Analytics, in detail.
     pub stats_days: &'static str,
     pub stats_window: &'static str,
     pub stats_stale: &'static str,
@@ -303,7 +294,6 @@ pub struct Strings {
     pub stats_device_other: &'static str,
     pub stats_referrer_direct: &'static str,
 
-    // Custom domains.
     pub domains_intro: &'static str,
     pub domains_field_label: &'static str,
     pub domains_placeholder: &'static str,
@@ -328,7 +318,6 @@ pub struct Strings {
     pub domains_cname_hint: &'static str,
     pub domains_remove: &'static str,
 
-    // The short address and the editor of a named link.
     pub address_legend: &'static str,
     pub address_domain_label: &'static str,
     pub address_name_label: &'static str,
@@ -342,7 +331,6 @@ pub struct Strings {
     pub editor_remove: &'static str,
     pub editor_remove_warning: &'static str,
 
-    // API tokens, in detail.
     pub tokens_limit: &'static str,
     pub tokens_revoke_confirm: &'static str,
     pub tokens_revoked: &'static str,

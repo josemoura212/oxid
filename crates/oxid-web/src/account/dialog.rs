@@ -35,8 +35,7 @@ enum Stage {
     ForgotSent,
 }
 
-/// Why the last attempt did not go through, kept unworded so that the message
-/// follows the language.
+/// Kept unworded so that the message follows the language.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Problem {
     Mismatch,
@@ -68,7 +67,6 @@ const fn password_description(hint: bool, error: bool) -> Option<&'static str> {
     }
 }
 
-/// What every stage of the dialog reads and writes.
 #[derive(Clone, Copy)]
 struct Flow {
     locale: Signal<Locale>,
@@ -110,7 +108,6 @@ impl Flow {
         self.turn.get_value() == turn
     }
 
-    /// Shows how the attempt made at `turn` ended, unless the person moved on.
     fn settle<T>(self, turn: u32, answer: Result<T, Failure>, done: impl FnOnce()) {
         if !self.is_at(turn) {
             return;
@@ -170,9 +167,7 @@ fn submit_action(
         let email = flow.email.get_untracked();
         let password = flow.password.get_untracked();
         let creating = flow.mode.get_untracked() == Mode::SignUp;
-        // Checked here rather than on the server: the typo is this browser's
-        // business, and a second copy of the password would be one more place
-        // for it to be logged.
+        // Never sent: a second copy of the password is one more thing to log.
         let mismatch = creating && password != flow.confirm.get_untracked();
         let turn = flow.clear();
 
@@ -208,9 +203,8 @@ fn submit_action(
     })
 }
 
-/// The server answers a known and an unknown address alike, so reporting a
-/// failed request leaks nothing. Swallowing it showed "on its way" after a 429,
-/// with nothing sent.
+/// Failures are shown: swallowing a 429 reads as sent. It leaks nothing, as the
+/// server answers known and unknown addresses alike.
 fn resend_action(flow: Flow) -> Action<(), ()> {
     Action::new_local(move |(): &()| {
         let email = flow.email.get_untracked();
@@ -350,9 +344,7 @@ fn ResendButton(
     flow: Flow,
     resend: Action<(), ()>,
     class: &'static str,
-    /// The address input, where one is on screen.
-    #[prop(optional)]
-    field: NodeRef<html::Input>,
+    #[prop(optional)] field: NodeRef<html::Input>,
 ) -> impl IntoView {
     let pending = resend.pending();
 
@@ -385,9 +377,8 @@ fn CredentialsLinks(
 ) -> impl IntoView {
     view! {
         <div class="dialog__links">
-            // The resend is offered whatever happened. Showing it only for an
-            // unconfirmed address would put back the oracle the API gave up: the
-            // button appearing would mean the address has an account.
+            // Always offered: showing the resend only for an unconfirmed address
+            // would reveal that the address has an account.
             <Show when=move || flow.mode.get() == Mode::SignIn>
                 <button class="text-link" type="button" on:click=move |_| flow.go(Stage::Forgot)>
                     {move || flow.locale.get().strings().forgot_password}
@@ -490,7 +481,6 @@ fn BackToSignIn(flow: Flow) -> impl IntoView {
     }
 }
 
-/// Reached after a signup, with the address it was sent to.
 #[component]
 fn SentPanel(flow: Flow, resend: Action<(), ()>) -> impl IntoView {
     view! {

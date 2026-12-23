@@ -234,7 +234,6 @@ body {
   gap: var(--s4);
 }
 
-/* The short link in the same bar the site shows it in, with Copy inside. */
 .secret {
   padding: var(--s2) var(--s2) var(--s2) var(--s3);
   border: 1px solid var(--accent);

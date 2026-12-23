@@ -44,22 +44,19 @@ pub struct Account {
     pub ready: RwSignal<bool>,
     /// Why the links could not be read, until a later attempt works.
     pub failure: RwSignal<Option<Failure>>,
-    /// The connected domains. Here because two places read them: the form on the
-    /// left offers the verified ones, and the domains screen manages them all.
+    /// The connected domains, verified or not.
     pub domains: RwSignal<Vec<DomainSummary>>,
     /// Which screen fills the right-hand side.
     pub shelf: RwSignal<Shelf>,
-    /// The code of the link whose destination was just changed, so its screen can
-    /// say so once it opens again.
+    /// The link just retargeted, for its reopened screen to announce.
     pub retargeted: RwSignal<Option<String>>,
     /// Set right after a signup that imported saved links, so the note appears
     /// once instead of on every visit.
     pub imported: RwSignal<bool>,
     /// The session ended without the person asking, and the page says so.
     pub expired: RwSignal<bool>,
-    /// Notified when the person signs out or another account takes over: what the
-    /// form still shows of this one has to go. Not when a session merely ends,
-    /// since the form may hold the only copy of a link.
+    /// Tells the form to drop this account's answer. Not notified when a session
+    /// merely ends: the form may hold the only copy of a link.
     pub left: Trigger,
 }
 
@@ -108,9 +105,7 @@ impl Account {
         to_anonymous(self);
     }
 
-    /// Makes a call that needs the session. `None` when there is nobody to show
-    /// the answer to: the person signed out or changed accounts while it was on its
-    /// way, or it says the session is over, which turns the page anonymous.
+    /// `None` when the answer is for nobody: signed out, account changed or session over.
     pub async fn ask<T>(
         self,
         call: impl Future<Output = Result<T, Failure>>,
@@ -149,8 +144,7 @@ impl Account {
         }
     }
 
-    /// Replaces the list from the first page. Called whenever a link was added,
-    /// changed or removed, which invalidates whatever was on screen.
+    /// Replaces the list from the first page.
     pub async fn reload(self) {
         let Some(answer) = self.ask(api::owned_links(None)).await else {
             return;
@@ -198,11 +192,8 @@ impl Account {
     }
 }
 
-/// Moves the browser's saved links into the account, then loads what it has.
-///
-/// Failure is logged, not surfaced. The person is signed in and the import is a
-/// convenience, so blocking the screen on it would trade a working session for an
-/// error nobody can act on. Whatever was not sent stays in the browser.
+/// A failure is only logged: it must not block a working session, and what was not
+/// sent stays in the browser.
 async fn import_saved(account: Account, links: RwSignal<Vec<SavedLink>>) {
     loop {
         let batch: Vec<SavedLink> =

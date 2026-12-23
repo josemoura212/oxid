@@ -12,7 +12,7 @@ use crate::{
     icon::{Glyph, Icon},
 };
 
-/// Which screen is showing there. The form on the left never leaves.
+/// Which screen fills the right-hand side.
 #[derive(Debug, Clone, Default)]
 pub enum Shelf {
     #[default]
@@ -60,19 +60,13 @@ pub fn AccountShelf(account: Account, locale: Signal<Locale>) -> impl IntoView {
     }
 }
 
-/// The top of every screen opened over the link list: the way back, and the title
-/// that names the region.
 #[component]
 pub(super) fn ShelfHead(
     account: Account,
     locale: Signal<Locale>,
     #[prop(into)] title: Signal<String>,
-    /// One line under the title.
-    #[prop(into, optional)]
-    subtitle: Option<Signal<String>>,
-    /// What the screen is for, in a sentence or two.
-    #[prop(into, optional)]
-    intro: Option<Signal<String>>,
+    #[prop(into, optional)] subtitle: Option<Signal<String>>,
+    #[prop(into, optional)] intro: Option<Signal<String>>,
 ) -> impl IntoView {
     view! {
         <div class="shelf-head">

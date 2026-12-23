@@ -19,7 +19,6 @@ use crate::{
 pub(super) fn Tokens(account: Account, locale: Signal<Locale>) -> impl IntoView {
     let announcer = Announcer::new();
     let tokens = RwSignal::new(Vec::<ApiTokenSummary>::new());
-    // `None` while the first answer is on its way.
     let loaded = RwSignal::new(None::<Result<(), Failure>>);
     let load = Action::new_local(move |(): &()| async move {
         let Some(answer) = account.ask(api::list_tokens()).await else {
@@ -100,11 +99,8 @@ fn TokenList(
     }
 }
 
-/// The state of the form that mints a token.
-///
-/// The secret lives here and nowhere else, not in the list and not in storage.
-/// Leaving the screen drops it, which mirrors the server: it kept a digest and
-/// cannot produce the token again either.
+/// The secret lives only here, never in the list or in storage: leaving the screen
+/// drops it, as the server keeps only a digest.
 #[derive(Debug, Clone, Copy)]
 struct Mint {
     name: RwSignal<String>,

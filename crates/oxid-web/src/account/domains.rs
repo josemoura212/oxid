@@ -1,5 +1,4 @@
-//! The account's own domains: connecting, verifying and removing them. The
-//! pieces the other management screens share live here too.
+//! The account's own domains: connecting, verifying and removing them.
 
 use leptos::{html, prelude::*, task::spawn_local};
 use oxid_shared::{DomainRequest, DomainSummary, MAX_DOMAINS};
@@ -77,7 +76,6 @@ pub(super) fn ErrorLine(
     }
 }
 
-/// A list that could not be read, and the way to ask again.
 #[component]
 pub(super) fn LoadFailure(
     failure: Failure,
@@ -100,7 +98,6 @@ pub(super) fn LoadFailure(
     }
 }
 
-/// A destructive button that asks again in place.
 #[component]
 pub(super) fn ConfirmRemove(
     locale: Signal<Locale>,
@@ -176,7 +173,6 @@ pub(super) fn ConfirmRemove(
     }
 }
 
-/// Why a domain action did not go through.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Trouble {
     Missing,
@@ -197,13 +193,11 @@ impl Trouble {
     }
 }
 
-/// What was typed or pasted, as the server would store it.
 fn normalize_host(raw: &str) -> String {
     let lower = raw.trim().to_lowercase();
     strip_scheme(&lower).trim_end_matches('/').to_owned()
 }
 
-/// Why `host` should not even be sent.
 fn refusal(domains: &[DomainSummary], host: &str) -> Option<Trouble> {
     if host.is_empty() {
         Some(Trouble::Invalid)
@@ -225,7 +219,6 @@ fn refused_by_server(failure: Failure) -> Trouble {
 #[component]
 pub(super) fn Domains(account: Account, locale: Signal<Locale>) -> impl IntoView {
     let announcer = Announcer::new();
-    // `None` while the first answer is on its way.
     let loaded = RwSignal::new(None::<Result<(), Failure>>);
     let load = Action::new_local(move |(): &()| async move {
         let Some(answer) = account.ask(api::domains()).await else {
@@ -309,7 +302,6 @@ fn DomainList(account: Account, locale: Signal<Locale>, announcer: Announcer) ->
     }
 }
 
-/// The state of the form that connects a domain.
 #[derive(Debug, Clone, Copy)]
 struct Connect {
     typed: RwSignal<String>,
@@ -447,7 +439,6 @@ fn ConnectForm(account: Account, locale: Signal<Locale>, announcer: Announcer) -
     }
 }
 
-/// The state of one domain's row, so that waiting and errors stay on their row.
 #[derive(Debug, Clone, Copy)]
 struct Row {
     host: StoredValue<String>,
@@ -636,7 +627,6 @@ fn RemoveDomain(row: Row, account: Account, locale: Signal<Locale>) -> impl Into
     }
 }
 
-/// The record that proves ownership, and the two things to do about it.
 #[component]
 fn PendingDomain(
     row: Row,

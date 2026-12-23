@@ -1,7 +1,6 @@
 //! Showing URLs in a list.
 
-/// The scheme is noise where every row is a URL. The rest stays intact: two links
-/// to the same host differ only after it.
+/// Drops only the scheme: two links to the same host differ only after it.
 pub fn strip_scheme(url: &str) -> &str {
     url.strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))

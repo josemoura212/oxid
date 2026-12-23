@@ -10,7 +10,6 @@ use crate::{
     icon::{Glyph, Icon},
 };
 
-/// How long the button keeps saying what happened.
 const FEEDBACK: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,8 +19,6 @@ enum Copied {
     Failed,
 }
 
-/// `false` when the browser refused: a denied permission or a page that is not on
-/// a secure origin.
 async fn copy(text: &str) -> bool {
     let Some(window) = web_sys::window() else {
         return false;

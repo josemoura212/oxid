@@ -13,7 +13,6 @@ use crate::{api, i18n::Locale, url::strip_scheme};
 
 /// As many series as there are colour and texture pairs.
 const MAX_SERIES: usize = 5;
-/// How many links keep their own series once the last one holds the rest.
 const NAMED_BESIDE_REST: usize = 4;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -93,8 +92,7 @@ fn legend(series: &[Series], locale: Locale) -> AnyView {
     view! { <ul class="legend">{items}</ul> }.into_any()
 }
 
-/// One series per link while they fit. Past that, the busiest ones and the rest
-/// summed. `links` arrives busiest first.
+/// `links` arrives busiest first.
 fn fold_series(links: &[OverviewLink], days: usize) -> Vec<Series> {
     let named = if links.len() > MAX_SERIES {
         NAMED_BESIDE_REST

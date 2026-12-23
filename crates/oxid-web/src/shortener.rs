@@ -19,11 +19,9 @@ use crate::{
 /// response to reveal it.
 const CODE_LEN: usize = 7;
 
-/// Past this many characters the name in the result is set smaller.
 const LONG_NAME: usize = 16;
 
-/// The input is the request and whether somebody was signed in when it left,
-/// which decides who the link belongs to.
+/// The `bool` is whether somebody was signed in at send time: it decides the owner.
 type Shorten = Action<(ShortenRequest, bool), Result<ShortenResponse, Failure>>;
 
 type Answer = Signal<Option<Result<ShortenResponse, Failure>>>;
@@ -219,7 +217,6 @@ fn Meter(url: RwSignal<String>, address: RwSignal<Address>, answer: Answer) -> i
     // a link worth shortening actually measures.
     const FULL_AT: f64 = 120.0;
 
-    // The long URL and the code or name of the last answer, in characters.
     let issued = move || {
         answer.with(|answer| {
             answer
@@ -357,9 +354,8 @@ fn ResultCard(short_url: String, locale: Signal<Locale>) -> impl IntoView {
     }
 }
 
-/// `loja.com.br/pagina` is what gets pasted, and only `http(s)` is accepted. A
-/// colon before the path is another scheme, `mailto:` included, unless it is the
-/// port of a host.
+/// Adds `https://` to a bare `host/path`. A colon before the path is another scheme
+/// (`mailto:`) unless it is a host's port.
 fn with_scheme(typed: &str) -> String {
     let url = typed.trim();
     let head = url.split(['/', '?', '#']).next().unwrap_or_default();

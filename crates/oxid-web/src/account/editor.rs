@@ -46,20 +46,17 @@ pub(super) fn LinkEditor(
     }
 }
 
-/// Whether saving `typed` would change anything.
 fn changes(typed: &str, current: &str) -> bool {
     let typed = typed.trim();
     !typed.is_empty() && typed != current
 }
 
-/// Whether the person is still on the data screen of `code`.
 fn showing(account: Account, code: &str) -> bool {
     account
         .shelf
         .with_untracked(|shelf| matches!(shelf, Shelf::Stats(open) if open.code == code))
 }
 
-/// Opens the data screen again on the new destination, unless it was left.
 fn reopen(account: Account, link: OwnedLink) {
     if showing(account, &link.code) {
         account.retargeted.set(Some(link.code.clone()));
@@ -67,7 +64,6 @@ fn reopen(account: Account, link: OwnedLink) {
     }
 }
 
-/// The state of the form that changes the destination.
 #[derive(Debug, Clone, Copy)]
 struct Change {
     url: RwSignal<String>,

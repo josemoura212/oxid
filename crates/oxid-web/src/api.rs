@@ -79,9 +79,8 @@ async fn send(request: Result<Request, gloo_net::Error>) -> Result<Response, Fai
     }
 }
 
-/// The error body may not be JSON at all: the rate limiter answers plain text and
-/// axum's own 404 comes back empty. Falling back to the status beats surfacing
-/// "EOF while parsing a value".
+/// The body may not be JSON: the rate limiter answers plain text and axum's own 404
+/// is empty.
 async fn refusal(response: Response) -> Failure {
     let status = response.status();
     if status == TOO_MANY_REQUESTS {
@@ -112,7 +111,6 @@ async fn post<B: Serialize, T: DeserializeOwned>(path: &str, body: &B) -> Result
     read(send(Request::post(path).json(body)).await?).await
 }
 
-/// For the endpoints that answer 204, where the status is the whole answer.
 async fn post_empty<B: Serialize>(path: &str, body: &B) -> Result<(), Failure> {
     send(Request::post(path).json(body)).await.map(|_| ())
 }
@@ -159,10 +157,7 @@ pub async fn forgot_password(email: String) -> Result<(), Failure> {
     post_empty("/v1/forgot-password", &EmailRequest { email }).await
 }
 
-/// Checks a reset link without spending it — what the reset screen calls on open.
-///
-/// The token goes in the body: in the URL it would be written to every access log
-/// on the way, and it is still valid after this call.
+/// Does not spend the link, so the token goes in the body: a URL lands in access logs.
 pub async fn check_reset(token: String) -> Result<(), Failure> {
     post_empty("/v1/reset-password/check", &TokenRequest { token }).await
 }
@@ -181,9 +176,7 @@ pub async fn login(email: String, password: String) -> Result<AccountResponse, F
     post("/v1/login", &CredentialsRequest { email, password }).await
 }
 
-/// Ends this browser's session. A failure has to reach the person: saying they are
-/// signed out while the session is still valid is the worst possible lie on a
-/// shared computer.
+/// A failure must reach the person: on a shared computer the session is still valid.
 pub async fn logout() -> Result<(), Failure> {
     post_empty("/v1/logout", &()).await
 }

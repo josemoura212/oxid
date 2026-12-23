@@ -19,15 +19,13 @@ pub struct Address {
     pub alias: String,
 }
 
-/// The host this page was served from.
 pub(super) fn site_host() -> String {
     web_sys::window()
         .and_then(|window| window.location().host().ok())
         .unwrap_or_default()
 }
 
-/// Whether the rule for names has to be spelled out. Nothing typed is not wrong
-/// yet.
+/// Nothing typed is not wrong yet.
 fn name_is_wrong(address: &Address) -> bool {
     address.domain.is_some() && !address.alias.is_empty() && !is_valid_alias(address.alias.trim())
 }

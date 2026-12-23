@@ -9,7 +9,6 @@ use crate::{
     storage::{self, SavedLink},
 };
 
-/// Where the focus goes when the last row is removed.
 const TITLE_ID: &str = "shelf-title";
 
 #[component]
@@ -117,7 +116,6 @@ fn remove_id(code: &str) -> String {
     format!("remove-{code}")
 }
 
-/// The row that takes the focus when `removed` goes: the next, else the one before.
 fn heir<'a>(list: &'a [SavedLink], removed: &str) -> Option<&'a str> {
     let at = list.iter().position(|saved| saved.code == removed)?;
 

@@ -88,10 +88,7 @@ fn link_figures(payload: &ClickStats, locale: Locale) -> AnyView {
     .into_any()
 }
 
-/// The window tabs and whatever `render` draws for the chosen one.
-///
-/// The last answer stays on screen while the next one is on its way, and after a
-/// failure.
+/// The last answer stays on screen while the next one loads, and after a failure.
 pub(super) fn windowed<T, Fut>(
     account: Account,
     locale: Signal<Locale>,
@@ -179,7 +176,6 @@ where
     .into_any()
 }
 
-/// Fetches for the chosen window, and again whenever it changes or is notified.
 fn follow<T, Fut>(
     account: Account,
     days: RwSignal<u32>,
@@ -225,7 +221,6 @@ fn follow<T, Fut>(
     });
 }
 
-/// A failed read, and the way to ask again.
 #[component]
 pub(super) fn Problem(
     message: String,
@@ -303,7 +298,6 @@ fn RangeTabs(days: RwSignal<u32>, locale: Signal<Locale>) -> impl IntoView {
     }
 }
 
-/// The tab a key moves to from `current`, wrapping at both ends.
 fn tab_target(key: &str, current: usize, len: usize) -> Option<usize> {
     match key {
         "ArrowRight" => current.saturating_add(1).checked_rem(len),
@@ -332,7 +326,6 @@ pub(super) fn totals(total: u64, unique: u64, locale: Locale) -> impl IntoView {
     }
 }
 
-/// The ranked lists under a chart, and how many bots they leave out.
 pub(super) fn breakdowns(breakdown: &ClickBreakdown, total: u64, locale: Locale) -> AnyView {
     let strings = locale.strings();
     // The lists leave bots out and the total does not.
@@ -443,7 +436,6 @@ fn country_label(code: &str, locale: Locale) -> String {
     region_name(code, locale).unwrap_or_else(|| code.to_owned())
 }
 
-/// The country's name from the browser's own tables.
 fn region_name(code: &str, locale: Locale) -> Option<String> {
     // `of` throws on anything that is not shaped like a region, and the binding
     // does not catch it. Cloudflare sends `T1` for Tor.

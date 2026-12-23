@@ -30,9 +30,7 @@ pub fn App() -> impl IntoView {
     // `crate::inbox`.
     let arrived = arrival();
 
-    // The served HTML is a static file with one language. Screen readers pick
-    // pronunciation from this attribute, so it has to be corrected once the app
-    // knows better.
+    // The static HTML declares one language, and screen readers pronounce by it.
     Effect::new(move |_| apply_to_document(locale.get()));
 
     // Asks once, on mount, whether there is a session. Cheap enough not to

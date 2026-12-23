@@ -7,14 +7,11 @@ use crate::i18n::Locale;
 const VIEW_W: u32 = 320;
 const VIEW_H: u64 = 96;
 const EMPTY_MARK: u64 = 2;
-/// Share of a day's slot the bar takes. The rest is the gap.
 const BAR_SHARE: f64 = 0.6125;
-/// Longest window that still fits a date and a count under every bar. A week comes
-/// with eight points, because the server counts both ends.
+/// Eight, not seven: the server counts both ends of a week.
 const WEEK: usize = 8;
 
-/// The paint of the series at `rank`. Each one past the first is a pattern, so
-/// two series never differ by colour alone.
+/// Patterns past the first: series never differ by colour alone.
 pub(super) const fn series_fill(rank: usize) -> &'static str {
     match rank {
         0 => "var(--series-1)",
@@ -25,8 +22,7 @@ pub(super) const fn series_fill(rank: usize) -> &'static str {
     }
 }
 
-/// Stacked daily bars with their day axis. `series` holds one list of daily
-/// counts per series, in rank order, each on the same axis as `days`.
+/// Each of `series` is daily counts on the axis of `days`, in rank order.
 pub(super) fn chart(
     days: &[String],
     series: &[Vec<u64>],
@@ -86,7 +82,6 @@ pub(super) fn chart(
     .into_any()
 }
 
-/// One day: a highlight over the whole slot, then the segments from the bottom up.
 fn column(
     index: usize,
     count: usize,
@@ -182,7 +177,6 @@ fn patterns() -> impl IntoView {
     }
 }
 
-/// The line above a long window: the day under the pointer, or the last one.
 /// Hidden from screen readers, which already get every day from the axis.
 fn readout(lines: Vec<String>, hovered: RwSignal<Option<usize>>) -> impl IntoView {
     view! {
@@ -268,7 +262,6 @@ const fn shows_label(index: usize, len: usize) -> bool {
         .is_multiple_of(step)
 }
 
-/// Each day summed across the series. A short series counts as zero past its end.
 fn day_totals(series: &[Vec<u64>], days: usize) -> Vec<u64> {
     (0..days)
         .map(|index| {
@@ -293,7 +286,6 @@ fn band_height(clicks: u64, max: u64) -> u64 {
         .max(1)
 }
 
-/// A count with the thousands separator of the language.
 pub(super) fn count_text(value: u64, locale: Locale) -> String {
     let separator = match locale {
         Locale::En => ',',
@@ -329,7 +321,6 @@ pub(super) fn day_label(iso: &str) -> String {
     format!("{day}/{month}")
 }
 
-/// `dd/mm/yyyy`, for a date that may be far from today.
 pub(super) fn full_date(iso: &str) -> String {
     format!("{}/{}", day_label(iso), iso.get(0..4).unwrap_or(""))
 }

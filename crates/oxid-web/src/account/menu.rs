@@ -10,7 +10,6 @@ use crate::{
     vault::focus_on,
 };
 
-/// The button in the corner, whichever of the two it is.
 const CORNER_ID: &str = "account-button";
 
 /// Signing in or out takes away the control that had the focus. A frame later the
@@ -25,7 +24,6 @@ pub fn AccountButton(
     locale: Signal<Locale>,
     open: RwSignal<bool>,
 ) -> impl IntoView {
-    // `None` while the session is still being checked.
     let session = Memo::new(move |_| account.user.get().map(|user| user.is_some()));
 
     move || match session.get() {
@@ -160,7 +158,6 @@ fn SignOutItems(
 ) -> impl IntoView {
     let refused = RwSignal::new(None::<Failure>);
 
-    // `true` ends every session of the account, not only this one.
     let leave = Action::new_local(move |everywhere: &bool| {
         let everywhere = *everywhere;
         async move {

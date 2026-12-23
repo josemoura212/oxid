@@ -104,6 +104,20 @@ body {
   overflow-x: clip;
 }
 
+.boot {
+  max-width: 32rem;
+  margin: auto;
+  padding: 1.5rem;
+  color: var(--ink-muted);
+  animation: boot-in 0s 2s backwards;
+}
+
+@keyframes boot-in {
+  from {
+    visibility: hidden;
+  }
+}
+
 ::selection {
   background: var(--accent);
   color: var(--on-accent);

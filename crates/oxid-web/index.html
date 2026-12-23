@@ -54,10 +54,10 @@
     -->
     <link data-trunk rel="copy-dir" href="fonts" />
     <!--
-      Preloaded because nothing else would ask for them in time. The body ships
-      empty and the text only exists once the wasm has mounted, so without this
-      the font requests do not even start until after that — the one moment the
-      page has something to show.
+      Preloaded because nothing else would ask for them in time. The text that uses
+      them only exists once the wasm has mounted, so without this the font requests
+      do not even start until after that — the one moment the page has something to
+      show.
 
       Absolute /assets/ path: `public_url` now matches in development and in
       production precisely so this link is correct in both.
@@ -77,5 +77,15 @@
       crossorigin
     />
   </head>
-  <body></body>
+  <body>
+    <!--
+      All there is to read while the wasm is slow, blocked or failed to start. The
+      stylesheet holds it back so a normal load never shows it, and `main` removes it
+      once the app is up.
+    -->
+    <div id="boot" class="boot">
+      <p>Abrindo o Oxid. Se demorar, recarregue a página ou tente outro navegador.</p>
+      <p lang="en">Opening Oxid. If it takes long, reload the page or try another browser.</p>
+    </div>
+  </body>
 </html>

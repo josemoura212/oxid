@@ -130,7 +130,6 @@ pub(super) async fn list(
     Ok(Json(LinkPage { links, next_cursor }))
 }
 
-/// One row as the client sees it.
 fn owned_link(base_url: &str, row: repo::OwnedCode) -> Result<OwnedLink, AppError> {
     let code = shortcode(row.code_id)?;
     let short_url = match (&row.host, &row.alias) {
@@ -390,10 +389,8 @@ pub(super) async fn overview(
         .await
         .map_err(|err| analytics_failed(&err))?;
 
-    // The series are cut to what the chart can carry, the totals above are
-    // deliberately **not**: they answer "how much traffic do I have", and a
-    // number that silently drops the ninth link would be wrong rather than
-    // abbreviated.
+    // Only the series are cut to what the chart carries: the totals above have to
+    // count every link.
     let links = overview_links(groups, &owned, &grid)?;
 
     Ok(Json(OverviewStats {

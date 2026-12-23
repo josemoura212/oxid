@@ -200,7 +200,6 @@ async fn clear_name(host: &str, alias: &str) {
     let _: () = conn.del(format!("n1:{host}/{alias}")).await.unwrap();
 }
 
-/// A name can change, so unlike a code its entry always expires.
 #[tokio::test]
 async fn a_name_reads_back_and_expires() {
     let (host, alias) = ("cache.example", "expires");
@@ -222,8 +221,6 @@ async fn a_name_reads_back_and_expires() {
     assert!(ttl > 0 && ttl <= 60, "a name must expire, got {ttl}");
 }
 
-/// A reader that queried Postgres before an edit writes after it, and must not
-/// bring the old destination back.
 #[tokio::test]
 async fn a_fill_never_replaces_an_edit() {
     let (host, alias) = ("cache.example", "edited");

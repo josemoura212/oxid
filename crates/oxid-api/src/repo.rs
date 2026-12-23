@@ -452,8 +452,6 @@ pub async fn list_owned_code_ids(
     .await
 }
 
-// --- Custom domains ---
-
 #[derive(Debug)]
 pub struct Domain {
     pub id: i64,

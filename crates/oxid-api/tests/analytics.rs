@@ -629,8 +629,6 @@ async fn a_disabled_sink_returns_an_empty_breakdown() {
     assert!(breakdown.countries.is_empty(), "{breakdown:?}");
 }
 
-// --- the overview's cuts ---
-
 /// Ids far enough apart between processes for a test that needs many at once.
 fn spread_id(n: i64) -> i64 {
     8_000_000_000_i64
@@ -638,8 +636,6 @@ fn spread_id(n: i64) -> i64 {
         .saturating_add(n)
 }
 
-/// The chart draws a handful of lines, so only that many series leave
-/// ClickHouse, the busiest ones, each of them whole.
 #[tokio::test]
 async fn overview_returns_only_the_busiest_codes() {
     let sink = sink().await;
@@ -705,7 +701,6 @@ fn app(pool: PgPool, clicks: ClickSink) -> axum::Router {
     .unwrap()
 }
 
-/// The totals describe the whole account, not just its newest fifty links.
 #[sqlx::test(migrations = "../../migrations")]
 async fn the_overview_counts_a_link_older_than_the_newest_fifty(pool: PgPool) {
     let owner = repo::create_user(&pool, "ana@example.com", "not-a-real-hash")

@@ -192,13 +192,11 @@ pub fn router(state: Arc<AppState>, limits: RateLimitSettings) -> anyhow::Result
         .with_state(state))
 }
 
-/// The public code of a `short_codes` row.
 fn shortcode(code_id: i64) -> Result<String, AppError> {
     let id = u64::try_from(code_id).map_err(|_| AppError::Internal("row id is negative"))?;
     codec::shortcode(id).ok_or(AppError::Internal("row id outside the shortcode domain"))
 }
 
-/// The address of a link on a custom domain.
 fn named_url(host: &str, alias: &str) -> String {
     format!("https://{host}/{alias}")
 }

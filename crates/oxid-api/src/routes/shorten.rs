@@ -79,7 +79,6 @@ pub(super) async fn shorten(
     Ok(Json(response))
 }
 
-/// A link with a generated code, on the service's own domain.
 async fn generated(
     state: &AppState,
     long_url: &str,
@@ -111,7 +110,6 @@ async fn generated(
     })
 }
 
-/// A link with a chosen name, on a domain the account has proved.
 async fn named(
     state: &AppState,
     long_url: &str,

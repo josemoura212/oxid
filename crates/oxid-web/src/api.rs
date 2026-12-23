@@ -144,21 +144,22 @@ pub async fn login(email: String, password: String) -> Result<AccountResponse, S
     post("/v1/login", &CredentialsRequest { email, password }).await
 }
 
-/// Answers 204 with no body, so there is nothing to deserialize — and no reason
-/// to surface a failure either: the cookie is cleared by the response itself.
+/// Answers 204 once the session is gone, and a failure while it may still be
+/// alive.
 pub async fn logout() -> Result<(), String> {
-    Request::post("/v1/logout")
+    let response = Request::post("/v1/logout")
         .send()
         .await
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+
+    status_only(response).await
 }
 
 /// Signs out of every device by revoking all of the account's sessions.
 ///
-/// Unlike `logout`, the server surfaces a failure here (500), so this reads the
-/// status: telling someone reacting to a compromise that they are signed out
-/// everywhere when a revoke failed would be the worst possible lie.
+/// The server surfaces a failure here (500), so this reads the status: telling
+/// someone reacting to a compromise that they are signed out everywhere when a
+/// revoke failed would be the worst possible lie.
 pub async fn logout_all() -> Result<(), String> {
     let response = Request::post("/v1/logout-all")
         .send()

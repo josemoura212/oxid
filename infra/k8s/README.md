@@ -118,8 +118,8 @@ talks to the API on the node's loopback:
 ./infra/k8s/mint-deploy-key.sh <ssh host>
 ```
 
-`<ssh host>` is how your own ssh reaches the node as root. The script creates an account
-with no shell, installs a key that can open that one forward, checks that the API answers
-through it, and stores the key in the `production` environment on GitHub. It stops
-if that environment answers to any branch other than `main`. Running it again replaces
-the key.
+`<ssh host>` is how your own ssh reaches the node, as root or as an account whose sudo
+asks for no password. The script creates an account with no shell, installs a key that can
+open that one forward, checks that the API answers through it, and stores the key in the
+`production` environment on GitHub. It stops if that environment answers to any branch
+other than `main`. Running it again replaces the key.

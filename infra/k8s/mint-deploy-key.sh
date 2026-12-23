@@ -4,9 +4,9 @@
 #
 #   ./infra/k8s/mint-deploy-key.sh <ssh host>
 #
-# `<ssh host>` is how your own ssh reaches the node as root. The private key goes
-# from a temporary directory straight to GitHub, so it is never printed. Running
-# this again replaces the key.
+# `<ssh host>` is how your own ssh reaches the node, as root or as an account whose
+# sudo asks for no password. The private key goes from a temporary directory
+# straight to GitHub, so it is never printed. Running this again replaces the key.
 set -euo pipefail
 
 NODE="${1:?usage: mint-deploy-key.sh <ssh host>}"
@@ -49,11 +49,11 @@ ssh-keygen -q -t ed25519 -N '' -C "$ACCOUNT" -f "$workdir/key"
 # the account's shell never gets to refuse it. The file belongs to root, so the
 # account cannot widen its own access.
 options='restrict,command="/bin/false",port-forwarding,permitopen="127.0.0.1:6443",permitlisten="127.0.0.1:1"'
-printf '%s %s\n' "$options" "$(<"$workdir/key.pub")" | ssh "$NODE" "
+setup="
   set -eu
   id $ACCOUNT >/dev/null 2>&1 || useradd --system --shell /usr/sbin/nologin --home-dir /home/$ACCOUNT $ACCOUNT
   install -d -m 755 /home/$ACCOUNT /home/$ACCOUNT/.ssh
-  cat >/home/$ACCOUNT/.ssh/authorized_keys
+  printf '%s\n' '$options $(<"$workdir/key.pub")' >/home/$ACCOUNT/.ssh/authorized_keys
   chmod 644 /home/$ACCOUNT/.ssh/authorized_keys
 
   # \`permitopen\` only covers TCP: a forward to a Unix socket has to be refused by
@@ -67,6 +67,7 @@ printf '%s %s\n' "$options" "$(<"$workdir/key.pub")" | ssh "$NODE" "
   fi
   systemctl reload ssh 2>/dev/null || systemctl reload sshd
 "
+ssh "$NODE" 'if [ "$(id -u)" = 0 ]; then exec sh -s; else exec sudo -n sh -s; fi' <<<"$setup"
 
 # Proves the way in works before the workflow depends on it. Any HTTP status will
 # do: an anonymous request is refused, and that already is the API answering.

@@ -104,11 +104,10 @@
 }
 
 .chart__day-count {
-  max-width: 100%;
   font-size: 0.8125rem;
   font-weight: 600;
   line-height: 1.2;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
 }
 
 .chart__axis--dense {
@@ -268,6 +267,10 @@
 
   .chart__axis--dense {
     gap: 0;
+  }
+
+  .chart__day-count {
+    font-size: 0.6875rem;
   }
 
   .breakdowns {

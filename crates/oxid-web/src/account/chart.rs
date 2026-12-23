@@ -1,6 +1,6 @@
 //! The daily bars, and the formatting both stats screens share.
 
-use leptos::prelude::*;
+use leptos::{ev::KeyboardEvent, prelude::*};
 
 use crate::i18n::Locale;
 
@@ -49,6 +49,17 @@ pub(super) fn chart(
 
     let hovered = RwSignal::new(None::<usize>);
     let long = days.len() > WEEK;
+    let last = days.len().saturating_sub(1);
+    let step = move |event: KeyboardEvent| {
+        let at = hovered.get_untracked().unwrap_or(last);
+        let next = match event.key().as_str() {
+            "ArrowLeft" => at.saturating_sub(1),
+            "ArrowRight" => at.saturating_add(1).min(last),
+            _ => return,
+        };
+        event.prevent_default();
+        hovered.set(Some(next));
+    };
     let stacked = series.len() > 1;
     let reading = long.then(|| readout(lines.clone(), hovered));
     let columns: Vec<_> = (0..days.len())
@@ -64,6 +75,11 @@ pub(super) fn chart(
                 preserveAspectRatio="none"
                 role="img"
                 aria-label=name
+                // A long chart writes one day's count at a time, so the keyboard needs a
+                // way to pick the day.
+                tabindex=long.then_some("0")
+                on:keydown=step
+                on:blur=move |_| hovered.set(None)
                 // On the whole chart: per column it would blank the readout for a
                 // frame every time the pointer crossed into the next day.
                 on:mouseleave=move |_| hovered.set(None)

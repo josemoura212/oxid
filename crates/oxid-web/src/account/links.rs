@@ -119,9 +119,12 @@ fn Listing(account: Account, locale: Signal<Locale>) -> impl IntoView {
                 <button
                     class="btn btn--secondary"
                     type="button"
-                    disabled=move || loading_more.get()
+                    // Not `disabled`, which would drop the focus of whoever pressed it.
+                    aria-disabled=move || loading_more.get().then_some("true")
                     on:click=move |_| {
-                        more.dispatch(());
+                        if !loading_more.get_untracked() {
+                            more.dispatch(());
+                        }
                     }
                 >
                     {move || {

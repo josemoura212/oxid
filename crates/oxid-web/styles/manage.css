@@ -12,6 +12,10 @@
   gap: 0.625rem;
 }
 
+.domain-form__row .btn {
+  flex: none;
+}
+
 .domain-item {
   padding: 1.375rem 0;
   border-bottom: 1px solid var(--line);

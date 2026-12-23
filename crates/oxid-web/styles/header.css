@@ -34,6 +34,11 @@
   gap: 0.5rem;
 }
 
+.header-nav,
+.account-menu {
+  min-width: 0;
+}
+
 .lang-switch__btn {
   min-width: 2.75rem;
   min-height: 2.75rem;
@@ -200,6 +205,6 @@
   }
 
   .account-trigger {
-    max-width: 6rem;
+    max-width: min(6rem, 100%);
   }
 }

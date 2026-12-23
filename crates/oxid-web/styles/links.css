@@ -41,7 +41,8 @@
 }
 
 .entry__code {
-  min-width: 0;
+  flex: none;
+  max-width: 100%;
   font-family: var(--font-mono);
   font-size: 0.9375rem;
   font-weight: 600;

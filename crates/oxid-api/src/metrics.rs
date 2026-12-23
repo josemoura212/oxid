@@ -6,12 +6,17 @@
 //! behaviour to anyone who asks. A separate listener is reachable from inside
 //! the cluster and nowhere else.
 
-use std::{future::IntoFuture, net::SocketAddr, time::Instant};
+use std::{
+    future::IntoFuture,
+    net::SocketAddr,
+    time::{Duration, Instant},
+};
 
 use anyhow::Context;
 use axum::{
     Router,
     extract::{MatchedPath, Request, State},
+    http::Method,
     middleware::Next,
     response::Response,
     routing::get,
@@ -19,6 +24,19 @@ use axum::{
 use metrics_exporter_prometheus::{Matcher, PrometheusBuilder, PrometheusHandle};
 use sqlx::PgPool;
 use tokio::net::TcpListener;
+
+/// How often the in-process maps that only grow on their own are trimmed.
+pub(crate) const HOUSEKEEPING_INTERVAL: Duration = Duration::from_mins(1);
+
+/// Runs `task` now and then once per `period`, until the runtime stops.
+pub(crate) async fn every(period: Duration, task: impl Fn() + Send) {
+    let mut ticker = tokio::time::interval(period);
+
+    loop {
+        ticker.tick().await;
+        task();
+    }
+}
 
 /// Latency buckets in seconds, and they are the whole point of the histogram.
 ///
@@ -51,9 +69,16 @@ pub fn builder() -> anyhow::Result<PrometheusBuilder> {
 /// recorder is installed are dropped silently, which looks exactly like a route
 /// that is never called.
 pub fn install() -> anyhow::Result<PrometheusHandle> {
-    builder()?
+    let handle = builder()?
         .install_recorder()
-        .context("failed to install the Prometheus recorder")
+        .context("failed to install the Prometheus recorder")?;
+
+    // `install_recorder` leaves upkeep to the caller, and without it histogram
+    // samples pile up between scrapes.
+    let recorder = handle.clone();
+    tokio::spawn(every(HOUSEKEEPING_INTERVAL, move || recorder.run_upkeep()));
+
+    Ok(handle)
 }
 
 /// Records duration and outcome of every request.
@@ -68,7 +93,18 @@ pub async fn track(request: Request, next: Next) -> Response {
         .extensions()
         .get::<MatchedPath>()
         .map_or_else(|| "unmatched".to_owned(), |path| path.as_str().to_owned());
-    let method = request.method().to_string();
+    // A closed list: the method is the caller's to invent, and each new label
+    // value is a new time series.
+    let method = match *request.method() {
+        Method::GET => "GET",
+        Method::HEAD => "HEAD",
+        Method::POST => "POST",
+        Method::PUT => "PUT",
+        Method::PATCH => "PATCH",
+        Method::DELETE => "DELETE",
+        Method::OPTIONS => "OPTIONS",
+        _ => "other",
+    };
 
     let started = Instant::now();
     let response = next.run(request).await;
@@ -79,7 +115,7 @@ pub async fn track(request: Request, next: Next) -> Response {
     metrics::histogram!(
         "http_request_duration_seconds",
         "route" => route.clone(),
-        "method" => method.clone(),
+        "method" => method,
     )
     .record(elapsed);
 

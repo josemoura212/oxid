@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT lower($1::text) AS \"folded!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "folded!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "21c438149211cd2c7f4db4efa41ffc3fc176e73bd7d7495ee904e200025523c5"
+}

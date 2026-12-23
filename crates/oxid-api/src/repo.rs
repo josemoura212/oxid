@@ -139,6 +139,9 @@ pub async fn owns_code(pool: &PgPool, code_id: i64, owner_id: i64) -> Result<boo
 pub struct Credentials {
     pub user_id: i64,
     pub password_hash: String,
+    /// Read together with the hash it belongs to. Read later, a login that verified
+    /// the old password during a password change would get a session at the new epoch.
+    pub session_epoch: i32,
     /// `None` until the address is confirmed. Login refuses on it, which is why
     /// it travels with the hash rather than being a second query: fetching it
     /// separately would mean an unverified account costs one more round trip
@@ -175,7 +178,7 @@ pub async fn find_credentials(
     sqlx::query_as!(
         Credentials,
         r#"
-        SELECT id AS user_id, password_hash, email_verified_at
+        SELECT id AS user_id, password_hash, session_epoch, email_verified_at
         FROM users
         WHERE email = $1::text::citext
         "#,
@@ -194,6 +197,11 @@ pub async fn find_credentials(
 #[derive(Debug)]
 pub struct Account {
     pub user_id: i64,
+    /// As stored, which is where links are mailed: the typed spelling only has to
+    /// compare equal under `citext`.
+    pub email: String,
+    /// What a reset link issued now has to carry.
+    pub password_epoch: i32,
     pub email_verified_at: Option<DateTime<Utc>>,
 }
 
@@ -201,7 +209,7 @@ pub async fn find_account(pool: &PgPool, email: &str) -> Result<Option<Account>,
     sqlx::query_as!(
         Account,
         r#"
-        SELECT id AS user_id, email_verified_at
+        SELECT id AS user_id, email AS "email!: String", password_epoch, email_verified_at
         FROM users
         WHERE email = $1::text::citext
         "#,
@@ -233,20 +241,46 @@ pub async fn mark_email_verified(pool: &PgPool, user_id: i64) -> Result<bool, sq
     Ok(updated.is_some())
 }
 
-/// Deletes every API token an account holds, returning how many.
-///
-/// Used by the password reset. A personal access token is a bearer credential
-/// with no expiry that any valid session can mint, so a session revoke alone
-/// leaves an intruder's token working — see `reset_password`.
-pub async fn revoke_all_tokens(pool: &PgPool, user_id: i64) -> Result<u64, sqlx::Error> {
-    let result = sqlx::query!("DELETE FROM api_tokens WHERE user_id = $1", user_id)
-        .execute(pool)
-        .await?;
-
-    Ok(result.rows_affected())
+/// An address the way `citext` compares it, which depends on the database's locale.
+pub async fn folded_email(pool: &PgPool, email: &str) -> Result<String, sqlx::Error> {
+    sqlx::query_scalar!(r#"SELECT lower($1::text) AS "folded!""#, email)
+        .fetch_one(pool)
+        .await
 }
 
-/// Replaces the password hash.
+/// The epoch sessions are checked against, or `None` when the account is gone.
+pub async fn session_epoch(pool: &PgPool, user_id: i64) -> Result<Option<i32>, sqlx::Error> {
+    sqlx::query_scalar!("SELECT session_epoch FROM users WHERE id = $1", user_id)
+        .fetch_optional(pool)
+        .await
+}
+
+/// The epoch reset links are checked against, or `None` when the account is gone.
+pub async fn password_epoch(pool: &PgPool, user_id: i64) -> Result<Option<i32>, sqlx::Error> {
+    sqlx::query_scalar!("SELECT password_epoch FROM users WHERE id = $1", user_id)
+        .fetch_optional(pool)
+        .await
+}
+
+/// Ends every session of an account by moving its epoch.
+pub async fn bump_session_epoch(pool: &PgPool, user_id: i64) -> Result<(), sqlx::Error> {
+    sqlx::query!(
+        "UPDATE users SET session_epoch = session_epoch + 1 WHERE id = $1",
+        user_id
+    )
+    .execute(pool)
+    .await?;
+
+    Ok(())
+}
+
+/// Replaces the password hash, ends every session and deletes every API token,
+/// returning how many tokens there were. `None` when the account's password is no
+/// longer at `epoch`, in which case nothing changes.
+///
+/// One transaction, so a new password never leaves an old credential behind. The
+/// `UPDATE` has to come first: it takes the row lock [`create_token`] waits on, and
+/// the `DELETE` after it sees every token committed before that lock.
 ///
 /// Confirms the address on the way through, and that is not a shortcut: reaching
 /// here means the person read a message sent to that address, which is the same
@@ -255,23 +289,38 @@ pub async fn revoke_all_tokens(pool: &PgPool, user_id: i64) -> Result<u64, sqlx:
 pub async fn update_password(
     pool: &PgPool,
     user_id: i64,
+    epoch: i32,
     password_hash: &str,
-) -> Result<bool, sqlx::Error> {
-    let updated = sqlx::query_scalar!(
+) -> Result<Option<u64>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+
+    let updated = sqlx::query!(
         r#"
         UPDATE users
-        SET password_hash = $2,
+        SET password_hash = $3,
+            session_epoch = session_epoch + 1,
+            password_epoch = password_epoch + 1,
             email_verified_at = COALESCE(email_verified_at, now())
-        WHERE id = $1
-        RETURNING id
+        WHERE id = $1 AND password_epoch = $2
         "#,
         user_id,
+        epoch,
         password_hash
     )
-    .fetch_optional(pool)
+    .execute(&mut *tx)
     .await?;
 
-    Ok(updated.is_some())
+    if updated.rows_affected() == 0 {
+        return Ok(None);
+    }
+
+    let revoked = sqlx::query!("DELETE FROM api_tokens WHERE user_id = $1", user_id)
+        .execute(&mut *tx)
+        .await?;
+
+    tx.commit().await?;
+
+    Ok(Some(revoked.rows_affected()))
 }
 
 /// Creates an account, or `None` when the e-mail is taken.
@@ -400,23 +449,33 @@ pub struct ApiToken {
     pub last_used_at: Option<DateTime<Utc>>,
 }
 
+/// Stores a token, or `None` when the account is no longer at `epoch`.
+///
+/// `FOR SHARE` is what makes the check hold. Without it the insert reads the old
+/// epoch while a password change is still uncommitted, and commits a token after
+/// that change has already deleted the others.
 pub async fn create_token(
     pool: &PgPool,
     user_id: i64,
+    epoch: i32,
     name: &str,
     token_hash: &str,
-) -> Result<i64, sqlx::Error> {
+) -> Result<Option<i64>, sqlx::Error> {
     sqlx::query_scalar!(
         r#"
         INSERT INTO api_tokens (user_id, name, token_hash)
-        VALUES ($1, $2, $3)
+        SELECT id, $3::text, $4::text
+        FROM users
+        WHERE id = $1 AND session_epoch = $2
+        FOR SHARE
         RETURNING id
         "#,
         user_id,
+        epoch,
         name,
         token_hash
     )
-    .fetch_one(pool)
+    .fetch_optional(pool)
     .await
 }
 
@@ -426,18 +485,25 @@ pub async fn create_token(
 /// round trips on every authenticated call, and would leave a window where a
 /// token revoked in between still authenticates.
 ///
-/// `last_used_at` is truncated to the hour. Not to save the write — Postgres
-/// writes a new tuple either way — but because the column exists to answer "is
-/// this unfamiliar token safe to revoke", and that question has never needed
-/// better resolution than "some time today". A precise timestamp would invite
-/// reading it as an audit log, which it is not.
+/// The row is written only when the hour changes: a write on every call makes
+/// concurrent requests with one token queue on its row lock. The condition belongs
+/// to the `UPDATE` itself, which Postgres checks again after waiting for that lock.
+///
+/// Hour resolution is enough. The column exists to answer "is this unfamiliar
+/// token safe to revoke", and a precise timestamp would invite reading it as an
+/// audit log, which it is not.
 pub async fn touch_token(pool: &PgPool, token_hash: &str) -> Result<Option<i64>, sqlx::Error> {
     sqlx::query_scalar!(
         r#"
-        UPDATE api_tokens
-        SET last_used_at = date_trunc('hour', now())
+        WITH touched AS (
+            UPDATE api_tokens
+            SET last_used_at = date_trunc('hour', now())
+            WHERE token_hash = $1
+              AND last_used_at IS DISTINCT FROM date_trunc('hour', now())
+        )
+        SELECT user_id AS "user_id!"
+        FROM api_tokens
         WHERE token_hash = $1
-        RETURNING user_id
         "#,
         token_hash
     )

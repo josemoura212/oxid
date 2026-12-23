@@ -3,11 +3,19 @@
 //! not accumulate.
 #![allow(clippy::unwrap_used)]
 
+use std::time::Duration;
+
 use oxid::{
     analytics::{ClickEvent, ClickSink, DateRange, Summary},
     configuration::{AnalyticsBackend, AnalyticsSettings, ClickHouseSettings},
 };
 use sqlx::types::chrono::{DateTime, Utc};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    net::TcpListener,
+    sync::mpsc,
+    time::timeout,
+};
 
 const DEFAULT_HTTP: &str = "127.0.0.1:8123";
 
@@ -28,17 +36,142 @@ fn settings() -> AnalyticsSettings {
     }
 }
 
-/// Connects for real. `connect` degrades to `Disabled` when ClickHouse is
-/// unreachable rather than erroring, so this asserts the sink is actually active
-/// — otherwise a missing ClickHouse would turn these tests into silent no-ops
-/// that pass against zero rows.
+/// Connects for real. `connect` hands back a sink even when ClickHouse is
+/// unreachable, so this reads once: without the compose service on 8123, or with
+/// a setting the server refuses, the failure is here rather than further down.
 async fn sink() -> ClickSink {
     let sink = ClickSink::connect(&settings()).await;
-    assert!(
-        sink.is_active(),
-        "ClickHouse is not reachable; these tests need the compose service on 8123"
-    );
+    sink.summary(&[0], window()).await.unwrap();
     sink
+}
+
+fn settings_at(port: u16) -> AnalyticsSettings {
+    let mut settings = settings();
+    "127.0.0.1".clone_into(&mut settings.clickhouse.host);
+    settings.clickhouse.port = port;
+    settings
+}
+
+/// Stands in for ClickHouse over HTTP: answers the first request with
+/// `first_status` and the rest with 200, and hands back each request line and
+/// body.
+async fn fake_server(first_status: u16) -> (u16, mpsc::UnboundedReceiver<(String, String)>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = mpsc::unbounded_channel();
+
+    tokio::spawn(async move {
+        let mut status = first_status;
+
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).await.unwrap();
+
+            let mut length = 0;
+            loop {
+                let mut header = String::new();
+                reader.read_line(&mut header).await.unwrap();
+                if header.trim().is_empty() {
+                    break;
+                }
+                if let Some((name, value)) = header.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).await.unwrap();
+
+            let response =
+                format!("HTTP/1.1 {status} X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+            reader
+                .into_inner()
+                .write_all(response.as_bytes())
+                .await
+                .unwrap();
+            status = 200;
+
+            let body = String::from_utf8_lossy(&body).into_owned();
+            if tx.send((request_line, body)).is_err() {
+                break;
+            }
+        }
+    });
+
+    (port, rx)
+}
+
+async fn next_request(
+    requests: &mut mpsc::UnboundedReceiver<(String, String)>,
+) -> (String, String) {
+    timeout(Duration::from_secs(30), requests.recv())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_server_that_fails_at_boot_still_gets_the_schema() {
+    let (port, mut requests) = fake_server(500).await;
+
+    let sink = ClickSink::connect(&settings_at(port)).await;
+
+    assert!(sink.is_active(), "analytics was switched off for good");
+    for _ in 0..2 {
+        let (_, body) = next_request(&mut requests).await;
+        assert!(body.contains("CREATE TABLE IF NOT EXISTS click_events"));
+    }
+}
+
+/// A listener that never accepts: the kernel completes the handshake and nothing
+/// ever answers.
+#[tokio::test]
+async fn a_mute_server_holds_neither_the_boot_nor_the_writer() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    let sink = timeout(
+        Duration::from_secs(30),
+        ClickSink::connect(&settings_at(port)),
+    )
+    .await
+    .expect("the boot waited on a mute server");
+
+    let written = timeout(
+        Duration::from_secs(30),
+        sink.record(&[event(code_id(20), days_ago(1, 10), 1)]),
+    )
+    .await
+    .expect("the write never gave up");
+
+    assert!(written.is_err());
+}
+
+#[tokio::test]
+async fn every_read_carries_its_ceilings() {
+    let (port, mut requests) = fake_server(200).await;
+    let sink = ClickSink::connect(&settings_at(port)).await;
+    next_request(&mut requests).await;
+
+    // The fake answers with no rows, so only what was asked matters.
+    let _ = sink.summary(&[1], window()).await;
+    let (request_line, _) = next_request(&mut requests).await;
+
+    for setting in [
+        "readonly=2",
+        "max_execution_time=5",
+        "max_memory_usage=536870912",
+        "max_threads=1",
+        "cancel_http_readonly_queries_on_client_close=1",
+    ] {
+        assert!(
+            request_line.contains(setting),
+            "{setting} is missing from {request_line}"
+        );
+    }
 }
 
 /// A timestamp `days` before now, at a fixed hour.
@@ -148,7 +281,7 @@ async fn await_clicks(sink: &ClickSink, code_id: i64, range: DateRange, expected
     // because the arithmetic lint is denied in tests too, and `Instant` addition
     // can overflow in principle.
     let started = std::time::Instant::now();
-    let budget = std::time::Duration::from_secs(20);
+    let budget = Duration::from_secs(20);
 
     loop {
         let summary = sink.summary(&[code_id], range).await.unwrap();
@@ -157,7 +290,7 @@ async fn await_clicks(sink: &ClickSink, code_id: i64, range: DateRange, expected
             return summary;
         }
 
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 

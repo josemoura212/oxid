@@ -200,8 +200,10 @@ pub fn AccountButton(
     let tokens_open = RwSignal::new(false);
 
     let sign_out = Action::new_local(move |(): &()| async move {
-        let _ = api::logout().await;
-        to_anonymous(account);
+        match api::logout().await {
+            Ok(()) => to_anonymous(account),
+            Err(error) => leptos::logging::warn!("sign out failed: {error}"),
+        }
         menu_open.set(false);
     });
 

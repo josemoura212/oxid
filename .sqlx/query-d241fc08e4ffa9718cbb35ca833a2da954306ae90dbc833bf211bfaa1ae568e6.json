@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        INSERT INTO api_tokens (user_id, name, token_hash)\n        VALUES ($1, $2, $3)\n        RETURNING id\n        ",
+  "query": "\n        INSERT INTO api_tokens (user_id, name, token_hash)\n        SELECT id, $3::text, $4::text\n        FROM users\n        WHERE id = $1 AND session_epoch = $2\n        FOR SHARE\n        RETURNING id\n        ",
   "describe": {
     "columns": [
       {
@@ -18,6 +18,7 @@
     "parameters": {
       "Left": [
         "Int8",
+        "Int4",
         "Text",
         "Text"
       ]
@@ -26,5 +27,5 @@
       false
     ]
   },
-  "hash": "13100e87670a80049bb5055a71fc44b8006f46464a357934f8b794144530015c"
+  "hash": "d241fc08e4ffa9718cbb35ca833a2da954306ae90dbc833bf211bfaa1ae568e6"
 }

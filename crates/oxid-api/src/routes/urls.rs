@@ -50,15 +50,24 @@ const MAX_BREAKDOWN: u8 = 5;
 /// rather than crammed on.
 const MAX_OVERVIEW_LINKS: usize = 8;
 
-/// The half-open window a `days` count maps to, `[now - days, now]`.
+/// The window a `days` count maps to: from the start of the day `days` ago until now.
+///
+/// The chart draws one bar per day, so starting mid-day would leave the first bar
+/// short of the clicks that day had.
 ///
 /// The clamp upstream keeps `days` within the 30-day TTL, so the second
 /// arithmetic never overflows: at most 30 days of them.
 fn window(days: i64) -> DateRange {
     let to = Utc::now();
-    let span = days.saturating_mul(DAY_SECONDS);
-    let from = DateTime::from_timestamp(to.timestamp().saturating_sub(span), 0).unwrap_or(to);
+    let start = to
+        .timestamp()
+        .saturating_sub(days.saturating_mul(DAY_SECONDS));
+    let from = DateTime::from_timestamp(day_start(start), 0).unwrap_or(to);
     DateRange { from, to }
+}
+
+const fn day_start(ts: i64) -> i64 {
+    ts.saturating_sub(ts.rem_euclid(DAY_SECONDS))
 }
 
 #[derive(Debug, Deserialize)]
@@ -399,7 +408,6 @@ fn align_to_grid(grid: &[i64], series: &[TimePoint]) -> Vec<u64> {
 /// divisor that cannot panic, and the loop is bounded by the 30-day clamp, so at
 /// most 31 entries ever land here.
 fn day_grid(range: DateRange) -> Vec<i64> {
-    let day_start = |ts: i64| ts.saturating_sub(ts.rem_euclid(DAY_SECONDS));
     let start = day_start(range.from.timestamp());
     let end = day_start(range.to.timestamp());
 
@@ -458,15 +466,13 @@ mod tests {
         assert_eq!(grid, vec![at(2026, 7, 30, 0).timestamp()]);
     }
 
-    /// The window the handler asks for spans exactly `days` days, and never runs
-    /// backwards.
     #[test]
-    fn the_window_spans_the_requested_days() {
+    fn the_window_holds_the_requested_days_whole() {
         let range = window(7);
         let span = range.to.timestamp().saturating_sub(range.from.timestamp());
 
-        assert_eq!(span, 7 * DAY_SECONDS);
-        assert!(range.from < range.to);
+        assert_eq!(range.from.timestamp().rem_euclid(DAY_SECONDS), 0);
+        assert!((7 * DAY_SECONDS..8 * DAY_SECONDS).contains(&span));
     }
 
     /// The invariant both dashboards rest on: one entry per grid day, in grid

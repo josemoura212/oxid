@@ -58,6 +58,42 @@ fn render_after_request(
     handle.render()
 }
 
+#[test]
+fn an_unknown_method_is_labelled_other() {
+    let (recorder, handle) = local_recorder();
+
+    with_local_recorder(&recorder, || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        runtime.block_on(async {
+            let app = Router::new()
+                .route("/health", get(|| async {}))
+                .layer(axum::middleware::from_fn(track));
+
+            let request = Request::builder()
+                .method("PROPFIND")
+                .uri("/health")
+                .body(Body::empty())
+                .unwrap();
+
+            app.oneshot(request).await.unwrap();
+        });
+    });
+
+    let rendered = handle.render();
+    assert!(
+        rendered.contains(r#"method="other""#),
+        "an unknown method should be counted as other, got:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("PROPFIND"),
+        "the method sent must not become a label, got:\n{rendered}"
+    );
+}
+
 /// The property the whole middleware hangs on.
 ///
 /// `/{code}` receives a different path on every request. If the label were the

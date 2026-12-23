@@ -25,17 +25,15 @@
   --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   --prose: "Schibsted Grotesk", system-ui, -apple-system, sans-serif;
 
-  /* Spacing on a 4px base, six steps. A value outside this scale is the signal
+  /* Spacing on a 4px base, five steps. A value outside this scale is the signal
      that something was eyeballed. */
   --s1: 0.25rem;
   --s2: 0.5rem;
   --s3: 0.75rem;
   --s4: 1rem;
   --s5: 1.5rem;
-  --s6: 2rem;
 
   /* Type named by role rather than size. */
-  --t-micro: 0.6875rem;
   --t-meta: 0.8125rem;
   --t-body: 0.9375rem;
   --t-title: 1.25rem;

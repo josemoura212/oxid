@@ -104,6 +104,30 @@ export async function writeBase(base: string): Promise<void> {
   await api.storage.local.set({ [BASE_KEY]: base.trim().replace(/\/+$/, "") });
 }
 
+/** The API explains itself in English, so its problem type picks the sentence. The
+ *  body may not be JSON: a proxy in the way, or the rate limiter's plain text. */
+async function refusal(response: Response): Promise<string> {
+  const problem = await response
+    .json()
+    .then((body: { type?: string }) => body.type?.split("/").pop())
+    .catch(() => undefined);
+
+  if (problem === "url-too-long") {
+    return "Este endereço é longo demais para encurtar.";
+  }
+  if (problem === "invalid-url") {
+    return "O endereço desta página não pode ser encurtado.";
+  }
+  if (response.status === 429) {
+    return "Muitos pedidos seguidos. Espere alguns segundos e tente de novo.";
+  }
+  if (response.status >= 500) {
+    return "Algo falhou do nosso lado. Tente de novo em instantes.";
+  }
+
+  return `O servidor recusou o pedido (${response.status}).`;
+}
+
 /**
  * Shortens one URL.
  *
@@ -114,7 +138,13 @@ export async function writeBase(base: string): Promise<void> {
  */
 export async function shorten(url: string): Promise<Result> {
   if (!/^https?:\/\//i.test(url)) {
-    return { ok: false, error: { kind: "refused", message: "unsupported page" } };
+    return {
+      ok: false,
+      error: {
+        kind: "refused",
+        message: "Esta página não pode ser encurtada. Só endereços http e https.",
+      },
+    };
   }
 
   const token = await readToken();
@@ -155,18 +185,7 @@ export async function shorten(url: string): Promise<Result> {
   }
 
   if (!response.ok) {
-    // The API answers RFC 9457, so there is usually a sentence worth showing.
-    // Falling back to the status matters because a proxy in the way may answer
-    // with something that is not JSON at all.
-    const message = await response
-      .json()
-      .then((body: { detail?: string; title?: string }) => body.detail ?? body.title ?? "")
-      .catch(() => "");
-
-    return {
-      ok: false,
-      error: { kind: "refused", message: message || `${response.status}` },
-    };
+    return { ok: false, error: { kind: "refused", message: await refusal(response) } };
   }
 
   return { ok: true, value: (await response.json()) as Shortened };

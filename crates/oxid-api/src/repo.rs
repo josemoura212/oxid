@@ -464,28 +464,28 @@ pub struct Domain {
 }
 
 /// Connects a domain to an account, or replaces the reserved names of one that is
-/// already connected. The token of an existing row is kept: its owner may have
-/// published it already.
+/// already connected, when a list was sent. The token of an existing row is kept:
+/// its owner may have published it already.
 pub async fn upsert_domain(
     pool: &PgPool,
     owner_id: i64,
     host: &str,
     verification_token: &str,
-    reserved_names: &[String],
+    reserved_names: Option<&[String]>,
 ) -> Result<Domain, sqlx::Error> {
     sqlx::query_as!(
         Domain,
         r#"
         INSERT INTO domains (owner_id, host, verification_token, reserved_names)
-        VALUES ($1, $2, $3, $4)
+        VALUES ($1, $2, $3, COALESCE($4::text[], '{}'))
         ON CONFLICT ON CONSTRAINT domains_owner_host_key
-            DO UPDATE SET reserved_names = EXCLUDED.reserved_names
+            DO UPDATE SET reserved_names = COALESCE($4::text[], domains.reserved_names)
         RETURNING id, host, verification_token, reserved_names, verified_at
         "#,
         owner_id,
         host,
         verification_token,
-        reserved_names
+        reserved_names as Option<&[String]>
     )
     .fetch_one(pool)
     .await
@@ -511,6 +511,11 @@ pub async fn find_domain(
     owner_id: i64,
     host: &str,
 ) -> Result<Option<Domain>, sqlx::Error> {
+    // Postgres refuses a NUL in a parameter, which would surface as a 500.
+    if host.contains('\0') {
+        return Ok(None);
+    }
+
     sqlx::query_as!(
         Domain,
         r#"
@@ -571,6 +576,11 @@ pub async fn verify_domain(
 
 /// Fails with a foreign key violation while the domain still has links.
 pub async fn delete_domain(pool: &PgPool, owner_id: i64, host: &str) -> Result<bool, sqlx::Error> {
+    // See `find_domain`.
+    if host.contains('\0') {
+        return Ok(false);
+    }
+
     let deleted = sqlx::query!(
         r#"
         DELETE FROM domains

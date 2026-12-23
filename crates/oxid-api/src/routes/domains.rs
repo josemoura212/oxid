@@ -94,12 +94,15 @@ pub(super) async fn connect(
     let Json(payload) = payload.map_err(|err| AppError::InvalidBody(err.body_text()))?;
 
     let host = parse_host(&payload.host, &state.base_url)?;
-    let reserved: Vec<String> = payload
-        .reserved_names
-        .iter()
-        .map(|name| name.trim().to_ascii_lowercase())
-        .collect();
-    if reserved.len() > MAX_RESERVED_NAMES || !reserved.iter().all(|name| is_valid_alias(name)) {
+    let reserved: Option<Vec<String>> = payload.reserved_names.map(|names| {
+        names
+            .iter()
+            .map(|name| name.trim().to_ascii_lowercase())
+            .collect()
+    });
+    if let Some(names) = &reserved
+        && (names.len() > MAX_RESERVED_NAMES || !names.iter().all(|name| is_valid_alias(name)))
+    {
         return Err(AppError::InvalidInput("reserved names are not valid"));
     }
 
@@ -110,8 +113,14 @@ pub(super) async fn connect(
 
     let token = random_hex::<TOKEN_BYTES>()
         .map_err(|_| AppError::Internal("the system random source failed"))?;
-    let domain =
-        repo::upsert_domain(&state.db_pool, session.user_id, &host, &token, &reserved).await?;
+    let domain = repo::upsert_domain(
+        &state.db_pool,
+        session.user_id,
+        &host,
+        &token,
+        reserved.as_deref(),
+    )
+    .await?;
 
     Ok(Json(summary(domain)))
 }
@@ -161,12 +170,11 @@ pub(super) async fn verify(
 
     let verified_at: DateTime<Utc> = repo::verify_domain(&state.db_pool, &domain, &published)
         .await
-        .map_err(|err| {
-            if is_unique_violation(&err) {
-                AppError::DomainTaken
-            } else {
-                err.into()
-            }
+        .map_err(|err| match err {
+            // Disconnected while the resolver was being asked.
+            sqlx::Error::RowNotFound => AppError::NotFound,
+            err if is_unique_violation(&err) => AppError::DomainTaken,
+            err => err.into(),
         })?;
 
     Ok(Json(summary(Domain {

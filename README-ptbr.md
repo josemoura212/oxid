@@ -199,7 +199,8 @@ original. As chamadas abaixo aceitam um token de API, criado na tela da conta, o
 o cookie de sessão.
 
 Cadastre o domínio (até 5 por conta). `reserved_names` é opcional e lista até 100
-caminhos que o site do próprio domínio já responde:
+caminhos que o site do próprio domínio já responde. Cadastrar o mesmo domínio de novo
+troca a lista, ou mantém a atual quando nenhuma é enviada:
 
 ```bash
 curl -X POST http://127.0.0.1:3000/v1/domains \

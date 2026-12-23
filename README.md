@@ -196,7 +196,8 @@ header. The calls below take an API token, created on the account screen, or the
 session cookie.
 
 Connect the domain (up to 5 per account). `reserved_names` is optional and lists
-up to 100 paths the domain's own site already answers:
+up to 100 paths the domain's own site already answers. Connecting the same domain
+again replaces the list, or keeps it when none is sent:
 
 ```bash
 curl -X POST http://127.0.0.1:3000/v1/domains \

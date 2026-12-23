@@ -147,8 +147,9 @@ pub const MAX_RESERVED_NAMES: usize = 100;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DomainRequest {
     pub host: String,
-    #[serde(default)]
-    pub reserved_names: Vec<String>,
+    /// Absent leaves the names of a connected domain as they are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserved_names: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -118,8 +118,9 @@ async fn account(pool: &PgPool, email: &str) -> String {
         .unwrap()
         .unwrap();
     let minted = token::mint().unwrap();
-    repo::create_token(pool, user, "tests", &minted.hash)
+    repo::create_token(pool, user, 0, "tests", &minted.hash)
         .await
+        .unwrap()
         .unwrap();
 
     minted.secret
@@ -335,7 +336,12 @@ async fn only_a_verified_domain_of_the_account_takes_names(pool: PgPool) {
     let app = plain_app(&pool);
     connect(&app, &owner, HOST, &[]).await;
 
-    for host in [HOST, "bruno.example.com", "nobody.example.com"] {
+    for host in [
+        HOST,
+        "bruno.example.com",
+        "nobody.example.com",
+        "nul\0.example.com",
+    ] {
         let response = create(&app, Some(&owner), URL, host, "launch").await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{host}");
     }
@@ -360,6 +366,11 @@ async fn reserved_and_malformed_names_are_refused(pool: PgPool) {
     let domain = connect(&app, &owner, HOST, &["Blog"]).await;
     assert_eq!(domain.reserved_names, ["blog"]);
     assert!(domain.verified_at.is_some());
+
+    let body = json!({ "host": HOST });
+    let again: DomainSummary =
+        read(call(&app, Method::POST, "/v1/domains", Some(&owner), Some(body)).await).await;
+    assert_eq!(again.reserved_names, ["blog"]);
 
     for alias in ["v1", "health", "blog"] {
         let response = create(&app, Some(&owner), URL, HOST, alias).await;

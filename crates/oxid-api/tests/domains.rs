@@ -149,7 +149,6 @@ async fn call(
         .unwrap()
 }
 
-/// Follows `path` as a browser on `host` would.
 async fn visit(app: &Router, host: &str, path: &str) -> Response {
     let request = Request::builder()
         .uri(format!("/{path}"))
@@ -449,7 +448,6 @@ async fn only_the_owner_of_a_named_link_can_touch_it(pool: PgPool) {
         retarget(&app, &other, &link.code, OTHER_URL).await,
         remove(&app, &other, &link.code).await,
         call(&app, Method::GET, &stats, Some(&other), None).await,
-        // A generated code is immutable, even for its owner.
         retarget(&app, &owner, &code, OTHER_URL).await,
         remove(&app, &owner, &code).await,
     ] {

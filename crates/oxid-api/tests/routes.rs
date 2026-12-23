@@ -374,8 +374,6 @@ async fn shorten_is_rate_limited_and_the_redirect_is_not(pool: PgPool) {
     }
 }
 
-/// Only the entry the proxy appended identifies the client; what stands to its
-/// left is free text from the caller.
 #[sqlx::test(migrations = "../../migrations")]
 async fn the_write_limit_is_keyed_on_the_entry_the_proxy_wrote(pool: PgPool) {
     let app = app_with(pool, tight_write_limit());
@@ -399,7 +397,6 @@ async fn the_write_limit_is_keyed_on_the_entry_the_proxy_wrote(pool: PgPool) {
     );
 }
 
-/// An IPv6 client owns a whole /64, so that is what gets one budget.
 #[sqlx::test(migrations = "../../migrations")]
 async fn the_write_limit_counts_ipv6_by_the_64(pool: PgPool) {
     let app = app_with(pool, tight_write_limit());
@@ -426,8 +423,7 @@ async fn the_write_limit_counts_ipv6_by_the_64(pool: PgPool) {
     );
 }
 
-/// One import writes up to a hundred links, so it does not share the budget of
-/// the cheaper routes. The limiter answers before the session check.
+/// The limiter answers before the session check.
 #[sqlx::test(migrations = "../../migrations")]
 async fn import_has_its_own_budget_of_five(pool: PgPool) {
     let app = app(pool);
@@ -463,8 +459,6 @@ async fn the_statistics_reads_share_a_limit(pool: PgPool) {
     );
 }
 
-/// A link has one address. Padding the code with zeros decodes to the same
-/// number, and must not resolve.
 #[sqlx::test(migrations = "../../migrations")]
 async fn only_the_canonical_code_redirects(pool: PgPool) {
     let app = app(pool);

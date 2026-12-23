@@ -44,7 +44,6 @@ pub struct AppState {
     /// worker holds its own clone for writing; this one only ever reads.
     pub clicks: ClickSink,
     pub base_url: String,
-    /// See [`crate::configuration::ApplicationSettings::proxy_hops`].
     pub proxy_hops: NonZeroUsize,
     /// Runs Argon2 off the runtime and under a concurrency cap. Holds the decoy,
     /// so the unknown-e-mail path costs the same as the known one — and takes a

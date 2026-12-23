@@ -5,9 +5,6 @@ use serde::Deserialize;
 const RESOLVER: &str = "https://cloudflare-dns.com/dns-query";
 
 /// Where TXT records are read from.
-///
-/// DNS over HTTPS, so this is one request on the HTTP client the service already
-/// has instead of a resolver library.
 #[derive(Debug, Clone)]
 pub enum Dns {
     Https(reqwest::Client),

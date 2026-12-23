@@ -1214,10 +1214,6 @@ async fn resending_says_nothing_about_whether_the_address_exists(pool: PgPool) {
     assert_eq!(unknown.status(), known.status());
 }
 
-/// Asking for a second confirmation link must not break the first.
-///
-/// Asking takes only an address, so a request that retired the previous link would
-/// let anyone keep somebody else from ever confirming.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_new_link_leaves_the_previous_one_working(pool: PgPool) {
     let app = app(&pool).await;

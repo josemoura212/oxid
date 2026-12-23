@@ -9,7 +9,7 @@ use super::{
     shelf::ShelfHead,
     stats::{breakdowns, totals, windowed},
 };
-use crate::{api, i18n::Locale};
+use crate::{api, i18n::Locale, url::strip_scheme};
 
 /// As many series as there are colour and texture pairs.
 const MAX_SERIES: usize = 5;
@@ -106,7 +106,7 @@ fn fold_series(links: &[OverviewLink], days: usize) -> Vec<Series> {
     let mut series: Vec<Series> = head
         .iter()
         .map(|link| Series {
-            name: Some(link.alias.clone().unwrap_or_else(|| link.code.clone())),
+            name: Some(strip_scheme(&link.short_url).to_owned()),
             total: link.total,
             clicks: link.clicks.clone(),
         })
@@ -137,7 +137,7 @@ mod tests {
     fn link(code: &str, clicks: &[u64]) -> OverviewLink {
         OverviewLink {
             code: code.to_owned(),
-            alias: None,
+            short_url: format!("https://oxid.uk/{code}"),
             total: clicks.iter().sum(),
             clicks: clicks.to_vec(),
         }
@@ -178,15 +178,12 @@ mod tests {
     }
 
     #[test]
-    fn a_link_with_a_name_is_shown_by_it() {
-        let mut named = link("a", &[1]);
-        named.alias = Some("natal-2026".to_owned());
-
-        let series = fold_series(&[named], 1);
+    fn a_series_is_named_by_the_whole_address() {
+        let series = fold_series(&[link("natal", &[1])], 1);
 
         assert_eq!(
             series.first().and_then(|one| one.name.as_deref()),
-            Some("natal-2026")
+            Some("oxid.uk/natal")
         );
     }
 }

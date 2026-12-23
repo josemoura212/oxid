@@ -2,7 +2,12 @@
 --
 -- Additive for the API version already running: the new columns are nullable, and
 -- the constraint its `ON CONFLICT` names keeps that name and its meaning for rows
--- without a domain. Rolling the image back does not need this undone.
+-- without a domain. Rolling the image back does not need this undone while there are
+-- no named links: with one, the older version can hand out its internal code, which
+-- answers 404 here.
+--
+-- A revert has to keep this file. The migration Job refuses a database holding a
+-- migration it does not know, and the deploy stops there.
 
 CREATE TABLE domains (
     id BIGSERIAL PRIMARY KEY,

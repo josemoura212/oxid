@@ -15,10 +15,8 @@ use sqlx::types::chrono::DateTime;
 use super::{Breakdown, ClickEvent, DateRange, SCHEMA, SeriesGroup, Slice, Summary, TimePoint};
 use crate::configuration::{AnalyticsBackend, AnalyticsSettings};
 
-/// The longest a schema attempt or a step of a batch write waits on the server.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// How long between schema attempts while the server is not answering.
 const SCHEMA_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Ceilings on every dashboard query, sent as parameters of each HTTP request.
@@ -74,7 +72,6 @@ pub enum ClickSink {
     // the disabled one — pay that width.
     ClickHouse {
         writer: Box<Client>,
-        /// The writer plus `READ_SETTINGS`.
         reader: Box<Client>,
     },
 }
@@ -109,13 +106,9 @@ impl ClickSink {
     /// idempotent, so the schema travels with the code instead of a separate
     /// migration step a fresh environment can forget.
     ///
-    /// A server that does not answer **does not fail the boot**, and does not turn
-    /// analytics off either: the table is created in the background once it
-    /// does. This is the opposite of the cache, on purpose: a cache that cannot
-    /// connect means every read is slow, a problem worth stopping for; analytics
-    /// touches no redirect, so letting it take the whole API down would be a
-    /// side-channel outranking the product. Batches written meanwhile are
-    /// dropped.
+    /// A server that does not answer does not fail the boot, unlike the cache:
+    /// no redirect depends on analytics. The table is created in the background
+    /// and batches are dropped until then.
     pub async fn connect(settings: &AnalyticsSettings) -> Self {
         match settings.backend {
             AnalyticsBackend::Off => Self::Disabled,

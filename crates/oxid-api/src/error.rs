@@ -15,8 +15,6 @@ use thiserror::Error;
 /// writes to the table without going through the handler.
 const CHECK_VIOLATION: &str = "23514";
 
-/// Postgres `unique_violation` and `foreign_key_violation`. The routes that can
-/// cause one turn it into the conflict it means there.
 const UNIQUE_VIOLATION: &str = "23505";
 const FOREIGN_KEY_VIOLATION: &str = "23503";
 

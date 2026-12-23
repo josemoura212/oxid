@@ -1007,7 +1007,9 @@ Uma conta conecta um domínio, prova que é dela e cria links com o nome que qui
       ele já abre. Teto de 100 no total, que é o incluído no plano
 - [x] As 100 vagas são divididas: até 5 endereços por domínio registrado, somando as contas, e
       a vaga de quem nunca apontou o domínio em 7 dias passa adiante quando falta lugar
-- [ ] Borda para domínio de terceiros ligada em produção: certificado e rota por host
+- [x] Borda para domínio de terceiros ligada em produção: certificado e rota por host
+- [x] Link assinado do Domain Connect: a Cloudflare cria os dois registros quando o dono aprova
+- [ ] Modelo do Domain Connect aceito pela Cloudflare. O botão só aparece depois disso
 
 🎯 Provo um domínio, crio um nome, mudo o destino e o clique seguinte já vai para o novo.
 🎯 Um domínio que mudou de dono não atende mais os nomes da conta antiga.

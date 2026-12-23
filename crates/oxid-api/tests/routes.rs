@@ -63,6 +63,7 @@ fn app_with(pool: PgPool, rate_limit: RateLimitSettings) -> Router {
         site_url: BASE_URL.to_owned(),
         dns: Dns::Fixed(Vec::new()),
         edge: None,
+        domain_connect: None,
         require_confirmation: true,
         base_url: BASE_URL.to_owned(),
         proxy_hops: NonZeroUsize::MIN,

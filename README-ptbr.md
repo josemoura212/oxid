@@ -239,6 +239,13 @@ conta de quem hospeda o serviço.
 | `APP_EDGE__ZONE_ID` | a zona com o Cloudflare for SaaS ligado |
 | `APP_EDGE__ORIGIN` | host com proxy nessa zona que chega a este serviço, como `customers.example.com` |
 
+Quem tem o domínio na Cloudflare não precisa criar os registros à mão:
+`GET /v1/domains/{host}/setup` devolve `url`, um link assinado do
+[Domain Connect](https://www.domainconnect.org) em que a Cloudflare cria os dois quando o dono
+aprova. Isso exige as duas variáveis `APP_DOMAIN_CONNECT__*` e um modelo aceito pela
+Cloudflare, explicados em [`infra/domain-connect`](infra/domain-connect/README.md). Sem elas,
+em outros provedores e em domínio sem subdomínio, `url` não vem.
+
 O serviço mantém até 100 domínios, que é o incluído no plano, e até 5 endereços do mesmo
 domínio registrado, somando todas as contas. Passou de um dos limites, o novo fica com a vaga
 do endereço mais antigo, cadastrado há uma semana ou mais, que nunca apontou para cá. Sem nenhum para substituir, a conferência responde `409` no limite por domínio

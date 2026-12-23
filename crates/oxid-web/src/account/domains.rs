@@ -480,6 +480,7 @@ struct Row {
     removing: RwSignal<bool>,
     asking: RwSignal<bool>,
     trouble: RwSignal<Option<Trouble>>,
+    setup: RwSignal<Option<String>>,
     announcer: Announcer,
 }
 
@@ -492,8 +493,19 @@ impl Row {
             removing: RwSignal::new(false),
             asking: RwSignal::new(false),
             trouble: RwSignal::new(None),
+            setup: RwSignal::new(None),
             announcer,
         }
+    }
+
+    /// Silent when it fails: the records below the shortcut do the same job.
+    fn find_setup(self, account: Account) {
+        let host = self.host.get_value();
+        spawn_local(async move {
+            if let Some(Ok(found)) = account.ask(api::domain_setup(&host)).await {
+                self.setup.try_set(found.url);
+            }
+        });
     }
 
     fn busy(self) -> bool {
@@ -595,6 +607,11 @@ fn DomainItem(
         })
     });
     let settled = move || matches!(stage.get(), Stage::Proved | Stage::Live);
+    Effect::new(move |_| {
+        if !settled() && row.setup.read_untracked().is_none() {
+            row.find_setup(account);
+        }
+    });
 
     view! {
         <li class="domain-item" tabindex="-1" node_ref=row.item>
@@ -683,7 +700,7 @@ fn CheckNow(
     stage: Stage,
     account: Account,
     locale: Signal<Locale>,
-    class: &'static str,
+    #[prop(into)] class: Signal<&'static str>,
 ) -> impl IntoView {
     view! {
         <button
@@ -730,6 +747,22 @@ fn PendingDomain(
     value: String,
 ) -> impl IntoView {
     view! {
+        {move || {
+            row.setup
+                .get()
+                .map(|url| {
+                    view! {
+                        <div class="domain-item__footer">
+                            <a class="btn btn--accent" href=url target="_blank" rel="noreferrer">
+                                {move || locale.get().strings().domains_setup}
+                            </a>
+                        </div>
+                        <p class="domain-note">
+                            {move || locale.get().strings().domains_setup_hint}
+                        </p>
+                    }
+                })
+        }}
         <dl class="dns-record">
             <div class="dns-row">
                 <dt class="dns-row__label">
@@ -749,7 +782,13 @@ fn PendingDomain(
                     stage=stage
                     account=account
                     locale=locale
-                    class="btn btn--accent"
+                    class=Signal::derive(move || {
+                        if row.setup.read().is_some() {
+                            "btn btn--secondary"
+                        } else {
+                            "btn btn--accent"
+                        }
+                    })
                 />
             </Show>
             <RemoveDomain row=row account=account locale=locale />

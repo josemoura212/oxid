@@ -24,6 +24,19 @@ pub struct Settings {
     /// accounts bring. Only the environment sets it: all three values or none.
     #[serde(default)]
     pub edge: Option<EdgeSettings>,
+    /// Absent when accounts create their DNS records by hand. Only the environment sets
+    /// it: both values or none.
+    #[serde(default)]
+    pub domain_connect: Option<DomainConnectSettings>,
+}
+
+/// What signs the one-click DNS links. See [`crate::domain_connect`].
+#[derive(Debug, Clone, Deserialize)]
+pub struct DomainConnectSettings {
+    /// RSA key: PKCS#8 DER in base64, on one line.
+    pub private_key: SecretString,
+    /// Name of the TXT record with the public half, under the domain the template names.
+    pub key_host: String,
 }
 
 /// Where custom domains are registered. See [`crate::edge`].
@@ -571,6 +584,15 @@ impl Settings {
             check_present(&mut problems, "edge.origin", &edge.origin);
         }
 
+        if let Some(connect) = &self.domain_connect {
+            check_present(
+                &mut problems,
+                "domain_connect.private_key",
+                connect.private_key.expose_secret(),
+            );
+            check_present(&mut problems, "domain_connect.key_host", &connect.key_host);
+        }
+
         if self.analytics.backend == AnalyticsBackend::ClickHouse {
             check_present(
                 &mut problems,
@@ -749,6 +771,26 @@ mod tests {
             &[("edge.zone_id", "abc123"), ("edge.origin", "")],
         ]
         .concat();
+        let problems = assemble("production", &whole)
+            .unwrap()
+            .validate(super::Environment::Production)
+            .unwrap_err();
+        assert_eq!(problems.problems().len(), 1, "{problems}");
+    }
+
+    #[test]
+    fn domain_connect_is_all_or_nothing() {
+        let without = assemble("production", &CLUSTER_ENV).unwrap();
+        assert!(without.domain_connect.is_none());
+
+        let half = [
+            CLUSTER_ENV.as_slice(),
+            &[("domain_connect.private_key", "placeholder")],
+        ]
+        .concat();
+        assert!(assemble("production", &half).is_err());
+
+        let whole = [half.as_slice(), &[("domain_connect.key_host", "")]].concat();
         let problems = assemble("production", &whole)
             .unwrap()
             .validate(super::Environment::Production)

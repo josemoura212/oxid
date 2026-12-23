@@ -37,7 +37,7 @@ use oxid::{
     repo, routes,
     state::AppState,
 };
-use oxid_shared::{DomainSummary, LinkPage, OwnedLink, ShortenResponse};
+use oxid_shared::{DomainSetup, DomainSummary, LinkPage, OwnedLink, ShortenResponse};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sqlx::{
@@ -68,6 +68,7 @@ fn managed_app(pool: PgPool, cache: Cache, records: Vec<String>, edge: Option<Ed
         site_url: BASE_URL.to_owned(),
         dns: Dns::Fixed(records),
         edge,
+        domain_connect: None,
         require_confirmation: true,
         base_url: BASE_URL.to_owned(),
         proxy_hops: NonZeroUsize::MIN,
@@ -858,4 +859,20 @@ async fn only_the_holder_takes_the_domain_off_the_edge(pool: PgPool) {
 
     assert_eq!(disconnect(&app, &holder).await, StatusCode::NO_CONTENT);
     assert_eq!(cdn.lock().unwrap().hosts.len(), 0);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn the_setup_link_is_absent_without_a_key_and_private_to_the_account(pool: PgPool) {
+    let owner = account(&pool, "ana@example.com").await;
+    let stranger = account(&pool, "bia@example.com").await;
+    let app = plain_app(&pool);
+    connect(&app, &owner, HOST, &[]).await;
+    let uri = format!("/v1/domains/{HOST}/setup");
+
+    let answer = call(&app, Method::GET, &uri, Some(&owner), None).await;
+    assert_eq!(answer.status(), StatusCode::OK);
+    assert_eq!(read::<DomainSetup>(answer).await.url, None);
+
+    let answer = call(&app, Method::GET, &uri, Some(&stranger), None).await;
+    assert_eq!(answer.status(), StatusCode::NOT_FOUND);
 }

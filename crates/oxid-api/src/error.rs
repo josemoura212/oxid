@@ -62,6 +62,13 @@ pub enum AppError {
     #[error("no capacity to process credentials right now")]
     Overloaded,
 
+    /// A store the answer depends on did not respond.
+    ///
+    /// Neither "signed out" nor "signed in" would be true, so the caller is told
+    /// to try again. Whoever returns this logs the cause.
+    #[error("a required store did not respond")]
+    Unavailable,
+
     #[error(transparent)]
     Database(#[from] sqlx::Error),
 
@@ -82,7 +89,7 @@ impl AppError {
             // to the client, and 403 would imply the caller is known.
             Self::Unauthorized | Self::InvalidCredentials => StatusCode::UNAUTHORIZED,
             Self::EmailTaken => StatusCode::CONFLICT,
-            Self::Overloaded => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Overloaded | Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
             Self::Database(err) if is_check_violation(err) => StatusCode::BAD_REQUEST,
             Self::Database(_) | Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -108,6 +115,7 @@ impl AppError {
             Self::EmailTaken => "https://oxid.uk/problems/email-taken",
             Self::InvalidToken => "https://oxid.uk/problems/invalid-token",
             Self::Overloaded => "https://oxid.uk/problems/overloaded",
+            Self::Unavailable => "https://oxid.uk/problems/unavailable",
             Self::InvalidInput(_) => "https://oxid.uk/problems/invalid-input",
             Self::Database(err) if is_check_violation(err) => {
                 "https://oxid.uk/problems/url-too-long"
@@ -131,6 +139,7 @@ impl AppError {
             Self::EmailTaken => "Email already registered",
             Self::InvalidToken => "Link no longer valid",
             Self::Overloaded => "Temporarily overloaded",
+            Self::Unavailable => "Temporarily unavailable",
             Self::InvalidInput(_) => "Invalid input",
             Self::Database(err) if is_check_violation(err) => "URL too long",
             Self::Database(_) | Self::Internal(_) => "Internal error",
@@ -154,7 +163,7 @@ impl AppError {
             Self::InvalidToken => {
                 "this link has expired or was already used — ask for a new one".to_owned()
             }
-            Self::Overloaded => "try again in a moment".to_owned(),
+            Self::Overloaded | Self::Unavailable => "try again in a moment".to_owned(),
             // Both spellings of the same failure quote `MAX_URL_LEN`, so the
             // number in the message cannot drift away from the number enforced.
             Self::UrlTooLong => self.to_string(),
@@ -195,7 +204,7 @@ impl IntoResponse for AppError {
 
         // Turns "try again" from advice into something a client can act on
         // without guessing an interval — and without hammering while it waits.
-        if matches!(self, Self::Overloaded) {
+        if matches!(self, Self::Overloaded | Self::Unavailable) {
             response
                 .headers_mut()
                 .insert(header::RETRY_AFTER, HeaderValue::from_static("2"));

@@ -37,7 +37,9 @@ use oxid::{
     repo, routes,
     state::AppState,
 };
-use oxid_shared::{DomainSetup, DomainSummary, LinkPage, OwnedLink, ShortenResponse};
+use oxid_shared::{
+    AccountResponse, DomainSetup, DomainSummary, LinkPage, OwnedLink, ShortenResponse,
+};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sqlx::{
@@ -59,6 +61,26 @@ fn app(pool: PgPool, cache: Cache, records: Vec<String>) -> Router {
 }
 
 fn managed_app(pool: PgPool, cache: Cache, records: Vec<String>, edge: Option<Edge>) -> Router {
+    build_app(pool, cache, records, edge, None)
+}
+
+fn app_open_to(pool: &PgPool, account: i64) -> Router {
+    build_app(
+        pool.clone(),
+        Cache::disabled(),
+        Vec::new(),
+        None,
+        Some(account),
+    )
+}
+
+fn build_app(
+    pool: PgPool,
+    cache: Cache,
+    records: Vec<String>,
+    edge: Option<Edge>,
+    domains_account: Option<i64>,
+) -> Router {
     let state = Arc::new(AppState {
         db_pool: pool,
         cache,
@@ -72,6 +94,7 @@ fn managed_app(pool: PgPool, cache: Cache, records: Vec<String>, edge: Option<Ed
         require_confirmation: true,
         base_url: BASE_URL.to_owned(),
         proxy_hops: NonZeroUsize::MIN,
+        domains_account,
         clicks: ClickSink::disabled(),
         clicks_tx: ClickTx::disabled(),
         hasher: Hasher::new(1, Duration::from_secs(5), Decoy::generate().unwrap()),
@@ -875,4 +898,28 @@ async fn the_setup_link_is_absent_without_a_key_and_private_to_the_account(pool:
 
     let answer = call(&app, Method::GET, &uri, Some(&stranger), None).await;
     assert_eq!(answer.status(), StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn domains_can_be_kept_to_one_account(pool: PgPool) {
+    let chosen = account(&pool, "ana@example.com").await;
+    let other = account(&pool, "bia@example.com").await;
+    let id = sqlx::query_scalar("SELECT id FROM users WHERE email = 'ana@example.com'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let app = app_open_to(&pool, id);
+
+    for (secret, open, status) in [
+        (&chosen, true, StatusCode::OK),
+        (&other, false, StatusCode::BAD_REQUEST),
+    ] {
+        let me: AccountResponse =
+            read(call(&app, Method::GET, "/v1/me", Some(secret), None).await).await;
+        assert_eq!(me.domains, open);
+
+        let body = json!({ "host": HOST });
+        let answer = call(&app, Method::POST, "/v1/domains", Some(secret), Some(body)).await;
+        assert_eq!(answer.status(), status);
+    }
 }

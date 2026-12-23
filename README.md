@@ -236,6 +236,9 @@ the route are up to whoever runs the service.
 | `APP_EDGE__ZONE_ID` | the zone with Cloudflare for SaaS enabled |
 | `APP_EDGE__ORIGIN` | proxied host in that zone that reaches this service, such as `customers.example.com` |
 
+Set `APP_APPLICATION__DOMAINS_ACCOUNT` to an account id to keep custom domains to that
+account: the others do not see the menu item, and connecting a domain answers `400`.
+
 Accounts whose domain is on Cloudflare can skip creating records by hand:
 `GET /v1/domains/{host}/setup` answers with `url`, a signed
 [Domain Connect](https://www.domainconnect.org) link where Cloudflare creates both once the

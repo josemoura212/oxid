@@ -46,6 +46,8 @@ pub struct Account {
     pub failure: RwSignal<Option<Failure>>,
     /// The connected domains, verified or not.
     pub domains: RwSignal<Vec<DomainSummary>>,
+    /// Whether the service lets this account connect domains.
+    pub domains_open: RwSignal<bool>,
     /// Which screen fills the right-hand side.
     pub shelf: RwSignal<Shelf>,
     /// The link just retargeted, for its reopened screen to announce.
@@ -76,6 +78,7 @@ impl Account {
             ready: RwSignal::new(false),
             failure: RwSignal::new(None),
             domains: RwSignal::new(Vec::new()),
+            domains_open: RwSignal::new(false),
             shelf: RwSignal::new(Shelf::default()),
             retargeted: RwSignal::new(None),
             imported: RwSignal::new(false),
@@ -97,6 +100,7 @@ impl Account {
         to_anonymous(self);
         self.user.set(Some(Some(response.id)));
         self.email.set(Some(response.email));
+        self.domains_open.set(response.domains);
     }
 
     /// The person signed out.
@@ -131,7 +135,10 @@ impl Account {
         self.reload_domains().await;
 
         match self.ask(api::me()).await {
-            Some(Ok(me)) => self.email.set(Some(me.email)),
+            Some(Ok(me)) => {
+                self.email.set(Some(me.email));
+                self.domains_open.set(me.domains);
+            }
             Some(Err(error)) => leptos::logging::warn!("could not read the account: {error}"),
             None => {}
         }
@@ -252,6 +259,7 @@ fn to_anonymous(account: Account) {
     account.ready.set(false);
     account.failure.set(None);
     account.domains.set(Vec::new());
+    account.domains_open.set(false);
     account.shelf.set(Shelf::default());
     account.retargeted.set(None);
     account.imported.set(false);

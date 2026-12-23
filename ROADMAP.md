@@ -1009,6 +1009,7 @@ Uma conta conecta um domínio, prova que é dela e cria links com o nome que qui
       a vaga de quem nunca apontou o domínio em 7 dias passa adiante quando falta lugar
 - [x] Borda para domínio de terceiros ligada em produção: certificado e rota por host
 - [x] Link assinado do Domain Connect: a Cloudflare cria os dois registros quando o dono aprova
+- [x] Domínio personalizado aberto só para uma conta em produção (`domains_account`)
 - [ ] Modelo do Domain Connect aceito pela Cloudflare. O botão só aparece depois disso
 
 🎯 Provo um domínio, crio um nome, mudo o destino e o clique seguinte já vai para o novo.

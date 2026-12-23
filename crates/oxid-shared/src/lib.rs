@@ -113,6 +113,9 @@ pub struct SignupResponse {
 pub struct AccountResponse {
     pub id: i64,
     pub email: String,
+    /// Whether this account can connect domains.
+    #[serde(default)]
+    pub domains: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

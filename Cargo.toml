@@ -65,15 +65,21 @@ gloo-net = { version = "0.8.0", features = ["http"] }
 # cursor survives the query string instead of a hand-rolled escaper that breaks
 # the day the cursor format changes.
 js-sys = "0.3.83"
-gloo-storage = "0.4.0"
+wasm-bindgen-futures = "0.4.80"
 # web-sys gates every browser API behind its own feature, and the default set is
-# empty on purpose. Clipboard for the copy button; Document and Element to keep
-# `lang`, `<title>` and the description in step with the chosen language.
+# empty on purpose: each one listed is called directly by the front end.
 web-sys = { version = "0.3.107", features = [
     "Clipboard",
     "Document",
     "Element",
+    "EventTarget",
+    "HtmlDialogElement",
+    "HtmlElement",
+    "HtmlInputElement",
+    "Location",
+    "MouseEvent",
     "Navigator",
+    "Storage",
     "Window",
 ] }
 http-body-util = "0.1.3"

@@ -16,7 +16,8 @@
       name="description"
       content="Encurtador de URL de alta performance em Rust"
     />
-    <meta name="theme-color" content="#d4693a" />
+    <meta name="theme-color" content="#eef0f2" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#161a1f" media="(prefers-color-scheme: dark)" />
     <link data-trunk rel="icon" href="favicon.svg" type="image/svg+xml" />
     <!--
       wasm-opt is off: the binaryen build trunk downloads (version 123) exits 1
@@ -36,7 +37,13 @@
       hash under a Content-Security-Policy. The CSP is already non-trivial here
       because trunk emits the wasm bootstrap as an inline <script>.
     -->
-    <link data-trunk rel="inline" href="style.css" />
+    <link data-trunk rel="inline" href="styles/base.css" />
+    <link data-trunk rel="inline" href="styles/header.css" />
+    <link data-trunk rel="inline" href="styles/shortener.css" />
+    <link data-trunk rel="inline" href="styles/links.css" />
+    <link data-trunk rel="inline" href="styles/stats.css" />
+    <link data-trunk rel="inline" href="styles/manage.css" />
+    <link data-trunk rel="inline" href="styles/dialog.css" />
     <!--
       copy-dir does not fingerprint what it copies, and nginx serves everything
       under /assets/ as immutable for a year. The version lives in the filename
@@ -47,10 +54,10 @@
     -->
     <link data-trunk rel="copy-dir" href="fonts" />
     <!--
-      Preloaded because nothing else would ask for them in time. The body ships
-      empty and the text only exists once the wasm has mounted, so without this
-      the font requests do not even start until after that — the one moment the
-      page has something to show.
+      Preloaded because nothing else would ask for them in time. The text that uses
+      them only exists once the wasm has mounted, so without this the font requests
+      do not even start until after that — the one moment the page has something to
+      show.
 
       Absolute /assets/ path: `public_url` now matches in development and in
       production precisely so this link is correct in both.
@@ -70,5 +77,15 @@
       crossorigin
     />
   </head>
-  <body></body>
+  <body>
+    <!--
+      All there is to read while the wasm is slow, blocked or failed to start. The
+      stylesheet holds it back so a normal load never shows it, and `main` removes it
+      once the app is up.
+    -->
+    <div id="boot" class="boot">
+      <p>Abrindo o Oxid. Se demorar, recarregue a página ou tente outro navegador.</p>
+      <p lang="en">Opening Oxid. If it takes long, reload the page or try another browser.</p>
+    </div>
+  </body>
 </html>

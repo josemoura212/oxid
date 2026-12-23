@@ -119,7 +119,8 @@ async function toClipboard(text: string): Promise<boolean> {
 async function present(short: string, long: string): Promise<void> {
   heading.textContent = "Pronto";
   subheading.textContent = long;
-  link.textContent = short;
+  link.textContent = short.replace(/^https?:\/\//, "");
+  copyButton.value = short;
 
   show("result");
 
@@ -236,8 +237,7 @@ async function run(): Promise<void> {
 
 copyButton.addEventListener("click", () => {
   void (async () => {
-    const value = link.textContent ?? "";
-    note.textContent = (await toClipboard(value))
+    note.textContent = (await toClipboard(copyButton.value))
       ? "Copiado para a área de transferência."
       : "O navegador bloqueou a cópia. Selecione o link acima.";
   })();

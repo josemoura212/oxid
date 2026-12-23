@@ -147,7 +147,8 @@ curl -X POST http://127.0.0.1:3000/v1/shorten \
 {
   "code": "eDrBKMi",
   "short_url": "http://127.0.0.1:3000/eDrBKMi",
-  "long_url": "https://example.com/a/very/long/path"
+  "long_url": "https://example.com/a/very/long/path",
+  "owned": false
 }
 ```
 
@@ -271,7 +272,8 @@ curl -X POST http://127.0.0.1:3000/v1/shorten \
 {
   "code": "eDrBKMi",
   "short_url": "https://go.example.com/launch",
-  "long_url": "https://example.com/page"
+  "long_url": "https://example.com/page",
+  "owned": true
 }
 ```
 

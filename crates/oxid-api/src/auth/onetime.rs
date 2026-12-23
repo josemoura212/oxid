@@ -113,7 +113,8 @@ impl OneTimeTokens {
     ///
     /// `address` has to come folded by the database ([`crate::repo::folded_email`]).
     /// Folding more than it does would let a look-alike address spend somebody
-    /// else's allowance, and folding less would give one account several.
+    /// else's allowance, and folding less would give one account several. The count
+    /// per inbox drops the tag on purpose, under a `flow` of its own.
     ///
     /// Keyed by a digest, so the store never holds who asked for mail.
     pub async fn claim_message(&self, flow: &str, address: &str) -> Result<bool, TokenError> {

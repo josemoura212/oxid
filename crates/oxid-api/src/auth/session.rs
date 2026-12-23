@@ -116,20 +116,13 @@ impl SessionStore {
     /// The answer is only half of the check: the caller still has to compare the
     /// epoch with the account's.
     ///
-    /// A Redis failure reads as "no session" rather than an error. Sessions are
-    /// an availability concern here: answering 500 on the whole authenticated
-    /// surface because the cache blinked is worse than treating the caller as
-    /// anonymous, and the anonymous path works.
-    pub async fn find(&self, id: &str) -> Option<Holder> {
-        let mut conn = self.conn.clone()?;
+    /// A Redis failure is an error, never "no session": the page would tell
+    /// somebody still signed in that their session is over.
+    pub async fn find(&self, id: &str) -> Result<Option<Holder>, SessionError> {
+        let mut conn = self.conn.clone().ok_or(SessionError::Unavailable)?;
+        let stored: Option<String> = conn.get(self.session_key(id)).await?;
 
-        match conn.get::<_, Option<String>>(self.session_key(id)).await {
-            Ok(stored) => stored.as_deref().and_then(Holder::decode),
-            Err(err) => {
-                tracing::warn!(%err, "session lookup failed");
-                None
-            }
-        }
+        Ok(stored.as_deref().and_then(Holder::decode))
     }
 
     /// Revokes one session. Idempotent — deleting an id that is already gone is
@@ -188,8 +181,8 @@ impl SessionStore {
 /// Why a session operation could not complete.
 ///
 /// Distinguished from a plain `RedisError` so the handler can tell "the store is
-/// not configured" from "the store refused", and neither is reported to the
-/// client as anything other than an internal error.
+/// not configured" from "the store refused", and neither tells the
+/// client more than that the service failed.
 #[derive(Debug, thiserror::Error)]
 pub enum SessionError {
     #[error("session storage is not available")]

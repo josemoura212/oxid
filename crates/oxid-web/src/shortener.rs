@@ -21,7 +21,7 @@ const CODE_LEN: usize = 7;
 
 const LONG_NAME: usize = 16;
 
-/// The `bool` is whether somebody was signed in at send time: it decides the owner.
+/// The `bool` is whether the page showed somebody signed in at send time.
 type Shorten = Action<(ShortenRequest, bool), Result<ShortenResponse, Failure>>;
 
 type Answer = Signal<Option<Result<ShortenResponse, Failure>>>;
@@ -50,18 +50,16 @@ pub fn Shortener(
             match &answer {
                 // A link made while signed in belongs to the account. It must not
                 // stay on a device that may be somebody else's.
-                Ok(made) if owned => {
-                    let made = made.clone();
-                    spawn_local(async move {
-                        account.reload().await;
-                        // The session had ended before this link was made, so it
-                        // belongs to nobody and no list has it.
-                        if account.expired.get_untracked() {
-                            keep(made);
-                        }
-                    });
+                Ok(made) if made.owned => {
+                    spawn_local(account.reload());
                 }
-                Ok(made) => keep(made.clone()),
+                Ok(made) => {
+                    keep(made.clone());
+                    // The session had ended, and this is what brings up the notice.
+                    if owned {
+                        spawn_local(account.reload());
+                    }
+                }
                 // Turns the page anonymous.
                 Err(failure) if owned && failure.is_signed_out() => {
                     spawn_local(account.reload());

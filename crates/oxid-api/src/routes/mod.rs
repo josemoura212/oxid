@@ -89,7 +89,7 @@ pub fn router(state: Arc<AppState>, limits: RateLimitSettings) -> anyhow::Result
         // The e-mail limit, not the login one, and it is the tighter of the two.
         // Signup spends an Argon2 like login, but it also puts a message in an
         // inbox the caller chose — a confirmation link for a free address, a
-        // warning for a taken one. Under the login limit it allowed twice what
+        // warning for a taken one. Under the login limit it allowed more than
         // the dedicated e-mail limit does, which made the cheapest mail-bombing
         // route the one route not counted as sending mail.
         .route(

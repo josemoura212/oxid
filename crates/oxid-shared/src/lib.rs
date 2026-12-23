@@ -49,6 +49,10 @@ pub struct ShortenResponse {
     pub code: String,
     pub short_url: String,
     pub long_url: String,
+    /// Whether the link went to an account. The page cannot tell on its own: the
+    /// session may have changed since it last looked.
+    #[serde(default)]
+    pub owned: bool,
 }
 
 /// Shortest password the service accepts.

@@ -5,10 +5,15 @@
 //! expires no matter what the server thinks, so "sign out everywhere" would be
 //! a lie. The cost is a Redis round trip on authenticated routes — which the
 //! redirect path, the one that matters for load, never pays.
+//!
+//! Redis alone does not decide whether a session is valid: it may evict the
+//! per-user index, and a login in flight can store a session after the index was
+//! swept. Each session carries the [`Holder`] it was issued to, and the extractors
+//! compare its epoch with the account's.
 
 use redis::{AsyncCommands, aio::ConnectionManager};
 
-use super::random_hex;
+use super::{Holder, random_hex};
 
 /// Default key namespace. Tests pass their own so a shared Redis stays isolated
 /// per run — session ids are random and never collide, but the per-user index
@@ -53,14 +58,16 @@ impl SessionStore {
         }
     }
 
-    /// `{ns}:s:{id}` — a session id mapped to its user.
+    /// `{ns}:s:{id}` — a session id mapped to its [`Holder`].
     fn session_key(&self, id: &str) -> String {
         format!("{}:s:{id}", self.namespace)
     }
 
-    /// `{ns}:u:{user_id}` — the set of a user's live session ids, so every one
-    /// can be revoked at once. Without it, "sign out everywhere" is impossible:
-    /// a compromised account has no way to know which sessions exist.
+    /// `{ns}:u:{user_id}` — the set of a user's live session ids.
+    ///
+    /// The epoch is what ends sessions. The index stays because the previous
+    /// release ends them only through it, and runs beside this one during a
+    /// rollout and again after a rollback.
     fn user_key(&self, user_id: i64) -> String {
         format!("{}:u:{user_id}", self.namespace)
     }
@@ -71,7 +78,7 @@ impl SessionStore {
     /// degrades to a database lookup; a session that silently fails to store
     /// hands the caller a cookie that authenticates nothing, and the symptom is
     /// a login that appears to work and then does not.
-    pub async fn create(&self, user_id: i64) -> Result<String, SessionError> {
+    pub async fn create(&self, holder: Holder) -> Result<String, SessionError> {
         let mut conn = self.conn.clone().ok_or(SessionError::Unavailable)?;
 
         let id = random_hex::<ID_BYTES>()?;
@@ -80,30 +87,44 @@ impl SessionStore {
         // mean a write on every authenticated call, and an idle tab that never
         // expires.
         let _: () = conn
-            .set_ex(self.session_key(&id), user_id, self.ttl_seconds)
+            .set_ex(self.session_key(&id), holder.encode(), self.ttl_seconds)
             .await?;
 
-        // Add to the user's index, and give the index the same lifetime as the
-        // longest-lived session — refreshed on every new one, so an active user
-        // never loses their index. A stale id lingering in the set is harmless:
-        // revoke deletes by key, which no-ops if the session already expired.
-        let _: () = conn.sadd(self.user_key(user_id), &id).await?;
-        let _: () = conn.expire(self.user_key(user_id), self.ttl_i64()).await?;
+        if let Err(err) = self.index(&mut conn, holder.user_id, &id).await {
+            tracing::warn!(%err, user_id = holder.user_id, "session left out of the user index");
+        }
 
         Ok(id)
     }
 
-    /// Resolves a session id to its user.
+    /// Adds to the user's index, and gives the index the same lifetime as the
+    /// longest-lived session — refreshed on every new one, so an active user
+    /// never loses their index. A stale id lingering in the set is harmless:
+    /// revoke deletes by key, which no-ops if the session already expired.
+    async fn index(
+        &self,
+        conn: &mut ConnectionManager,
+        user_id: i64,
+        id: &str,
+    ) -> Result<(), redis::RedisError> {
+        let _: () = conn.sadd(self.user_key(user_id), id).await?;
+        conn.expire(self.user_key(user_id), self.ttl_i64()).await
+    }
+
+    /// Resolves a session id to the holder it was issued to.
+    ///
+    /// The answer is only half of the check: the caller still has to compare the
+    /// epoch with the account's.
     ///
     /// A Redis failure reads as "no session" rather than an error. Sessions are
     /// an availability concern here: answering 500 on the whole authenticated
     /// surface because the cache blinked is worse than treating the caller as
     /// anonymous, and the anonymous path works.
-    pub async fn user_id(&self, id: &str) -> Option<i64> {
+    pub async fn find(&self, id: &str) -> Option<Holder> {
         let mut conn = self.conn.clone()?;
 
-        match conn.get::<_, Option<i64>>(self.session_key(id)).await {
-            Ok(user_id) => user_id,
+        match conn.get::<_, Option<String>>(self.session_key(id)).await {
+            Ok(stored) => stored.as_deref().and_then(Holder::decode),
             Err(err) => {
                 tracing::warn!(%err, "session lookup failed");
                 None
@@ -114,30 +135,37 @@ impl SessionStore {
     /// Revokes one session. Idempotent — deleting an id that is already gone is
     /// the same outcome the caller wanted.
     ///
-    /// Reads the user first so the id can also leave the per-user index. If that
-    /// read fails, the session key is still deleted — the credential dies either
-    /// way; only the index entry lingers, and it is harmless.
-    pub async fn revoke(&self, id: &str) {
-        let Some(mut conn) = self.conn.clone() else {
-            return;
-        };
+    /// `Ok` means the session is gone from Redis. An index entry left behind is
+    /// harmless and only logged.
+    pub async fn revoke(&self, id: &str) -> Result<(), SessionError> {
+        let mut conn = self.conn.clone().ok_or(SessionError::Unavailable)?;
 
-        if let Ok(Some(user_id)) = conn.get::<_, Option<i64>>(self.session_key(id)).await {
-            let _: Result<(), _> = conn.srem(self.user_key(user_id), id).await;
+        let stored: Option<String> = conn.get_del(self.session_key(id)).await?;
+
+        if let Some(holder) = stored.as_deref().and_then(Holder::decode)
+            && let Err(err) = conn
+                .srem::<_, _, ()>(self.user_key(holder.user_id), id)
+                .await
+        {
+            tracing::warn!(%err, "revoked session left in the user index");
         }
 
-        if let Err(err) = conn.del::<_, ()>(self.session_key(id)).await {
-            tracing::warn!(%err, "session revoke failed");
+        Ok(())
+    }
+
+    /// Deletes every session listed in a user's index.
+    ///
+    /// Only logs a failure, because it is not what ends the sessions: the caller
+    /// has already moved the account's epoch.
+    pub async fn revoke_all(&self, user_id: i64) {
+        if let Err(err) = self.delete_indexed(user_id).await {
+            tracing::warn!(%err, user_id, "sessions of a past epoch were left in Redis");
         }
     }
 
-    /// Revokes every session a user has — the "sign out everywhere" an account
-    /// reaches for after a suspected compromise.
-    ///
-    /// Best-effort and idempotent: any id already expired simply no-ops on
-    /// delete. The index set is dropped last, so a partial failure leaves the
-    /// still-live sessions listed for a retry rather than orphaned.
-    pub async fn revoke_all(&self, user_id: i64) -> Result<(), SessionError> {
+    /// The index set is dropped last, so a partial failure leaves the remaining
+    /// sessions listed for the next attempt.
+    async fn delete_indexed(&self, user_id: i64) -> Result<(), SessionError> {
         let mut conn = self.conn.clone().ok_or(SessionError::Unavailable)?;
 
         let ids: Vec<String> = conn.smembers(self.user_key(user_id)).await?;

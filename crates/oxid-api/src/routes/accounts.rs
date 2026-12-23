@@ -26,7 +26,7 @@ use serde::Deserialize;
 
 use crate::{
     auth::{
-        MaybeSession, SESSION_COOKIE, Session, expired_cookie,
+        Holder, MaybeSession, SESSION_COOKIE, Session, WebSession, expired_cookie, is_current,
         onetime::{Purpose, RESET_TTL_HOURS, TokenError},
         session_cookie,
     },
@@ -36,16 +36,20 @@ use crate::{
     state::AppState,
 };
 
-/// Deliberately permissive. Anything stricter than "one @, something either
-/// side, no spaces" rejects addresses that are perfectly valid — and the only
-/// check that proves an address works is sending mail to it.
+/// Deliberately permissive: the only check that proves an address works is sending
+/// mail to it. What it refuses is what turns one address into a list of them or
+/// into part of a header.
 fn validate_email(raw: &str) -> Result<&str, AppError> {
     let email = raw.trim();
 
     let valid = email.split_once('@').is_some_and(|(local, domain)| {
-        !local.is_empty() && domain.contains('.') && !domain.starts_with('.')
-    }) && !email.contains(char::is_whitespace)
-        && email.len() <= 254;
+        !local.is_empty()
+            && domain.contains('.')
+            && !domain.starts_with('.')
+            && !domain.contains('@')
+    }) && !email.contains(|c: char| {
+        c.is_whitespace() || c.is_control() || matches!(c, ',' | ';' | '<' | '>' | '"')
+    }) && email.len() <= 254;
 
     if valid {
         Ok(email)
@@ -136,9 +140,12 @@ fn deliver(mailer: &Mailer, message: Message) {
 ///
 /// A 500 here does not reopen enumeration: it happens identically for a valid
 /// token, a spent one and one that never existed.
-fn spent(outcome: Result<Option<i64>, TokenError>, purpose: &'static str) -> Result<i64, AppError> {
+fn spent(
+    outcome: Result<Option<Holder>, TokenError>,
+    purpose: &'static str,
+) -> Result<Holder, AppError> {
     match outcome {
-        Ok(Some(user_id)) => Ok(user_id),
+        Ok(Some(holder)) => Ok(holder),
         Ok(None) => Err(AppError::InvalidToken),
         Err(err) => {
             tracing::error!(%err, purpose, "the one-time token store did not answer");
@@ -147,16 +154,64 @@ fn spent(outcome: Result<Option<i64>, TokenError>, purpose: &'static str) -> Res
     }
 }
 
-/// Issues a token, logging why if the store refuses.
+/// [`spent`] for a reset link, which also dies once the account's epoch moves:
+/// another link was used, or every device was signed out.
+async fn live_reset(
+    state: &AppState,
+    outcome: Result<Option<Holder>, TokenError>,
+) -> Result<Holder, AppError> {
+    let holder = spent(outcome, "reset")?;
+
+    if is_current(state, holder).await? {
+        Ok(holder)
+    } else {
+        Err(AppError::InvalidToken)
+    }
+}
+
+/// A new link, or `None` when the store would not keep it.
 ///
-/// `AppError::Internal` carries a `&'static str`, so converting with `|_|` threw
-/// the reason away: "Redis is not configured" and "Redis is out of memory" both
-/// arrived in the log as the same sentence.
-async fn issue(state: &AppState, purpose: Purpose, user_id: i64) -> Result<String, AppError> {
-    state.tokens.issue(purpose, user_id).await.map_err(|err| {
-        tracing::error!(%err, ?purpose, user_id, "could not issue a one-time token");
-        AppError::Internal("failed to issue a link")
-    })
+/// Never an error for the caller to pass on: only an address with an account gets
+/// this far, so answering differently here would say which addresses those are.
+async fn issue(state: &AppState, purpose: Purpose, holder: Holder) -> Option<String> {
+    state
+        .tokens
+        .issue(purpose, holder)
+        .await
+        .inspect_err(|err| {
+            tracing::error!(
+                %err,
+                ?purpose,
+                user_id = holder.user_id,
+                "could not issue a one-time token"
+            );
+        })
+        .ok()
+}
+
+/// Counts this request against the address. `false` once `flow` has had its share.
+///
+/// Called before the account is looked up, so a store that is down answers the
+/// same 503 whether or not there is one.
+async fn within_mail_limit(
+    state: &AppState,
+    flow: &'static str,
+    email: &str,
+) -> Result<bool, AppError> {
+    let within = state
+        .tokens
+        .claim_message(flow, email)
+        .await
+        .map_err(|err| {
+            tracing::error!(%err, flow, "could not count a message against its address");
+            AppError::Unavailable
+        })?;
+
+    if !within {
+        tracing::warn!(flow, "message limit reached for an address, nothing sent");
+    }
+
+    Ok(within)
 }
 
 /// Creates an account and mails a confirmation link — or mails a warning to an
@@ -185,6 +240,7 @@ pub(super) async fn signup(
     // faster and rebuild the oracle out of timing — the same trap the login path
     // already spends a decoy hash to avoid.
     let hash = state.hasher.hash(body.password.clone()).await?;
+    let may_mail = within_mail_limit(&state, "signup", email).await?;
 
     // `None` means the unique index refused it. Checking first and inserting
     // second would be a race that two concurrent signups win together.
@@ -197,27 +253,24 @@ pub(super) async fn signup(
             // login right after tells a free address from a taken one.
             if !state.require_confirmation {
                 repo::mark_email_verified(&state.db_pool, user_id).await?;
-                return Ok(Json(SignupResponse {
-                    email: email.to_owned(),
-                }));
+            } else if may_mail
+                && let Some(token) =
+                    issue(&state, Purpose::Verify, Holder { user_id, epoch: 0 }).await
+            {
+                deliver(
+                    &state.mailer,
+                    Message::confirm(email, &state.site_url, &token, lang),
+                );
             }
-
-            let token = issue(&state, Purpose::Verify, user_id).await?;
-
-            deliver(
-                &state.mailer,
-                Message::confirm(email, &state.site_url, &token, lang),
-            );
         }
-        None => {
-            // Nothing is created and nothing changes. The message exists so the
-            // owner of the address finds out someone tried, and it deliberately
-            // carries no link — see `Message::already_registered`.
-            deliver(
-                &state.mailer,
-                Message::already_registered(email, &state.site_url, lang),
-            );
-        }
+        // Nothing is created and nothing changes. The message exists so the
+        // owner of the address finds out someone tried, and it deliberately
+        // carries no link — see `Message::already_registered`.
+        None if may_mail => deliver(
+            &state.mailer,
+            Message::already_registered(email, &state.site_url, lang),
+        ),
+        None => {}
     }
 
     Ok(Json(SignupResponse {
@@ -235,6 +288,13 @@ pub(super) async fn login(
     // early would answer faster than a real lookup, and that difference is
     // exactly the oracle the decoy below exists to close.
     let email = body.email.trim();
+
+    // Refused before the account is read. The decoy keeps this 401 as expensive as
+    // any other, and gets an empty string so the oversized one is never hashed.
+    if body.password.chars().count() > MAX_PASSWORD_LEN {
+        state.hasher.spend_decoy(String::new()).await?;
+        return Err(AppError::InvalidCredentials);
+    }
 
     let found = repo::find_credentials(&state.db_pool, email).await?;
 
@@ -280,7 +340,10 @@ pub(super) async fn login(
 
     let id = state
         .sessions
-        .create(credentials.user_id)
+        .create(Holder {
+            user_id: credentials.user_id,
+            epoch: credentials.session_epoch,
+        })
         .await
         .map_err(|_| AppError::Internal("failed to create session"))?;
 
@@ -309,7 +372,7 @@ pub(super) async fn verify_email(
 ) -> Result<Response, AppError> {
     let body = parse(payload)?;
 
-    let user_id = spent(
+    let holder = spent(
         state
             .tokens
             .consume(Purpose::Verify, body.token.trim())
@@ -320,14 +383,14 @@ pub(super) async fn verify_email(
     // The boolean says whether this call is what confirmed it. Nothing branches
     // on it — a token is single-use, so a second confirmation cannot arrive
     // through this path anyway.
-    let _confirmed = repo::mark_email_verified(&state.db_pool, user_id).await?;
+    let _confirmed = repo::mark_email_verified(&state.db_pool, holder.user_id).await?;
 
     Ok(axum::http::StatusCode::NO_CONTENT.into_response())
 }
 
 /// Sends another confirmation link.
 ///
-/// Always 204, for an unknown address as much as a known one. The alternative
+/// 204 for an unknown address as much as a known one. The alternative
 /// leaks membership through an endpoint that needs no password at all — strictly
 /// worse than the signup did, since it costs an attacker nothing.
 ///
@@ -343,14 +406,22 @@ pub(super) async fn resend_verification(
     let email = body.email.trim();
     let lang = lang_of(&headers);
 
-    if let Some(account) = repo::find_account(&state.db_pool, email).await?
+    if within_mail_limit(&state, "verify", email).await?
+        && let Some(account) = repo::find_account(&state.db_pool, email).await?
         && account.email_verified_at.is_none()
+        && let Some(token) = issue(
+            &state,
+            Purpose::Verify,
+            Holder {
+                user_id: account.user_id,
+                epoch: account.session_epoch,
+            },
+        )
+        .await
     {
-        let token = issue(&state, Purpose::Verify, account.user_id).await?;
-
         deliver(
             &state.mailer,
-            Message::confirm(email, &state.site_url, &token, lang),
+            Message::confirm(&account.email, &state.site_url, &token, lang),
         );
     }
 
@@ -359,8 +430,8 @@ pub(super) async fn resend_verification(
 
 /// Starts a password reset.
 ///
-/// Always 204. Confirming that an address has an account here would reopen the
-/// oracle the signup just closed, through a cheaper door — and the temptation is
+/// 204 with or without an account. Saying which would reopen the oracle the signup
+/// just closed, through a cheaper door — and the temptation is
 /// real, because "no account with that e-mail" is genuinely helpful to someone
 /// who typed it wrong. They get the same answer as everyone else: whoever does
 /// not receive a message either mistyped it or has no account, and the product
@@ -378,12 +449,27 @@ pub(super) async fn forgot_password(
     let email = body.email.trim();
     let lang = lang_of(&headers);
 
-    if let Some(account) = repo::find_account(&state.db_pool, email).await? {
-        let token = issue(&state, Purpose::Reset, account.user_id).await?;
-
+    if within_mail_limit(&state, "reset", email).await?
+        && let Some(account) = repo::find_account(&state.db_pool, email).await?
+        && let Some(token) = issue(
+            &state,
+            Purpose::Reset,
+            Holder {
+                user_id: account.user_id,
+                epoch: account.session_epoch,
+            },
+        )
+        .await
+    {
         deliver(
             &state.mailer,
-            Message::reset(email, &state.site_url, &token, RESET_TTL_HOURS, lang),
+            Message::reset(
+                &account.email,
+                &state.site_url,
+                &token,
+                RESET_TTL_HOURS,
+                lang,
+            ),
         );
     }
 
@@ -402,15 +488,29 @@ pub(super) struct TokenQuery {
 /// anyone typed a password. A refresh, a second tab, or a mail client that
 /// pre-fetches links would each be enough.
 ///
-/// The link is spent by [`reset_password`], on save.
+/// The token travels in the body, so it stays out of URLs and the logs that record
+/// them. The link is spent by [`reset_password`], on save.
 pub(super) async fn check_reset(
+    State(state): State<Arc<AppState>>,
+    payload: Result<Json<TokenRequest>, JsonRejection>,
+) -> Result<Response, AppError> {
+    let body = parse(payload)?;
+
+    peek_reset(&state, &body.token).await
+}
+
+/// [`check_reset`] with the token in the query string. Stays for one release: the
+/// API is published minutes before the site, and the site still being served asks
+/// this way.
+pub(super) async fn check_reset_by_query(
     State(state): State<Arc<AppState>>,
     Query(query): Query<TokenQuery>,
 ) -> Result<Response, AppError> {
-    spent(
-        state.tokens.peek(Purpose::Reset, query.token.trim()).await,
-        "reset",
-    )?;
+    peek_reset(&state, &query.token).await
+}
+
+async fn peek_reset(state: &AppState, token: &str) -> Result<Response, AppError> {
+    live_reset(state, state.tokens.peek(Purpose::Reset, token.trim()).await).await?;
 
     Ok(axum::http::StatusCode::NO_CONTENT.into_response())
 }
@@ -422,9 +522,10 @@ pub(super) async fn check_reset(
 /// alive would hand the new password to the owner and leave the intruder exactly
 /// where they were.
 ///
-/// The token is spent between the hash and the write. Hashing first keeps an
-/// expired link from paying for Argon2, and consuming before the update means two
-/// simultaneous submissions cannot both apply — the loser gets a 400.
+/// API tokens go too: a stolen session can mint one, and it never expires.
+///
+/// Two different links submitted together cannot both apply. The write is
+/// conditional on the epoch both were issued under, and the loser gets a 400.
 pub(super) async fn reset_password(
     State(state): State<Arc<AppState>>,
     payload: Result<Json<ResetPasswordRequest>, JsonRejection>,
@@ -442,44 +543,22 @@ pub(super) async fn reset_password(
     // `GETDEL` makes exactly one submission win, so the losers are refused before
     // spending anything. The cost is that a hash failure burns the link; that is
     // fail-closed and recoverable by asking for another.
-    let user_id = spent(state.tokens.consume(Purpose::Reset, token).await, "reset")?;
+    let holder = live_reset(&state, state.tokens.consume(Purpose::Reset, token).await).await?;
 
     let hash = state.hasher.hash(body.password.clone()).await?;
 
-    // **Before the write, not after, and the order is the whole point.** Revoking
-    // is what a reset exists to do — someone reaching for one has usually lost
-    // control of the account — so it must not be the step that fails *after* the
-    // password has already changed. In that order a Redis blink answered 500 while
-    // the new password silently worked, the link was spent, and the intruder's
-    // session was still alive: every signal the person had said "it failed", and
-    // the one thing that mattered had failed silently.
-    //
-    // Failing here instead is benign: sessions are gone, the password is
-    // unchanged, and the spent link is replaced by asking for another.
-    state.sessions.revoke_all(user_id).await.map_err(|err| {
-        tracing::error!(%err, user_id, "could not revoke sessions during a reset");
-        AppError::Internal("failed to revoke sessions")
-    })?;
-
-    // **API tokens too, not just sessions.** A stolen session can mint a personal
-    // access token, and that token has no expiry and is untouched by a session
-    // revoke. Without this, someone who reset their password after a compromise
-    // would keep every cookie session dead and hand the intruder a credential
-    // that still shortens into their account — one they would have to find and
-    // revoke by hand, under a name the intruder chose.
-    let revoked = repo::revoke_all_tokens(&state.db_pool, user_id).await?;
+    let revoked = repo::update_password(&state.db_pool, holder.user_id, holder.epoch, &hash)
+        .await?
+        .ok_or(AppError::InvalidToken)?;
     if revoked > 0 {
-        tracing::info!(user_id, revoked, "password reset revoked API tokens");
+        tracing::info!(
+            user_id = holder.user_id,
+            revoked,
+            "password reset revoked API tokens"
+        );
     }
 
-    // `false` means no row matched — the token outlived the account it pointed
-    // at. Unreachable today (nothing deletes accounts), which is exactly why it
-    // is worth catching now: answering 204 would tell someone their password
-    // changed when it did not.
-    if !repo::update_password(&state.db_pool, user_id, &hash).await? {
-        tracing::error!(user_id, "a reset token pointed at an account that is gone");
-        return Err(AppError::Internal("could not set the password"));
-    }
+    state.sessions.revoke_all(holder.user_id).await;
 
     Ok(axum::http::StatusCode::NO_CONTENT.into_response())
 }
@@ -493,12 +572,18 @@ pub(super) async fn reset_password(
 /// Answers 204 whether or not there was a session — "you are signed out" is
 /// true either way, and distinguishing them tells a caller whether a stolen
 /// cookie was still live.
+///
+/// 503 when Redis did not confirm the removal, and the cookie stays: without it
+/// the browser could not ask again, while the session would still be valid.
 pub(super) async fn logout(
     State(state): State<Arc<AppState>>,
     jar: CookieJar,
 ) -> Result<Response, AppError> {
     if let Some(cookie) = jar.get(SESSION_COOKIE) {
-        state.sessions.revoke(cookie.value()).await;
+        state.sessions.revoke(cookie.value()).await.map_err(|err| {
+            tracing::error!(%err, "could not revoke a session");
+            AppError::Unavailable
+        })?;
     }
 
     Ok((
@@ -510,23 +595,20 @@ pub(super) async fn logout(
 
 /// Signs the caller out of every device by revoking all their sessions.
 ///
-/// Requires a valid session — you can only nuke your own. Clears this browser's
+/// Requires the session cookie, so an API token cannot sign its owner out — and
+/// you can only nuke your own. Tokens stay valid. Clears this browser's
 /// cookie too, since the session it points at is among the ones just revoked.
 ///
-/// Unlike `logout`, a storage failure here is surfaced as 500 rather than
-/// swallowed: someone reaching for "sign out everywhere" is usually responding
-/// to a compromise, and a silent partial revoke would tell them they are safe
-/// when they are not.
+/// Moving the epoch is what ends the sessions, so a failure there is an error and
+/// the cookie stays. Someone reaching for this is usually responding to a
+/// compromise, and must not be told they are safe when they are not.
 pub(super) async fn logout_all(
     State(state): State<Arc<AppState>>,
     jar: CookieJar,
-    session: Session,
+    session: WebSession,
 ) -> Result<Response, AppError> {
-    state
-        .sessions
-        .revoke_all(session.user_id)
-        .await
-        .map_err(|_| AppError::Internal("failed to revoke sessions"))?;
+    repo::bump_session_epoch(&state.db_pool, session.user_id).await?;
+    state.sessions.revoke_all(session.user_id).await;
 
     Ok((
         jar.add(expired_cookie(state.secure_cookies)),

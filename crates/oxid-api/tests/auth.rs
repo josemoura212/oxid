@@ -55,19 +55,22 @@ fn redis_settings() -> CacheSettings {
 /// A Redis namespace unique to this test's database.
 ///
 /// `#[sqlx::test]` hands every test its own Postgres database, so **every test
-/// has a user id 1**. The session index and the one-time token pointers are both
-/// keyed by that id, and the Redis behind them is shared across the whole run —
-/// so without this, one test's `revoke_all(1)` signs out another test's user, and
-/// one test's confirmation token overwrites another's. Both happened.
+/// has a user id 1**. The session index is keyed by that id, and the Redis behind
+/// it is shared across the whole run — so without this, one test's `revoke_all(1)`
+/// signs out another test's user, and a test cannot tell its own links from
+/// another's.
 ///
 /// `current_database()` is the one name that is already unique per test and
-/// needs no coordination.
+/// needs no coordination. It repeats from one run to the next, and links and
+/// message counts outlive a run in Redis, hence the process id.
 async fn namespace(pool: &PgPool) -> String {
-    sqlx::query_scalar!("SELECT current_database()")
+    let database = sqlx::query_scalar!("SELECT current_database()")
         .fetch_one(pool)
         .await
         .unwrap()
-        .unwrap()
+        .unwrap();
+
+    format!("{database}-{}", std::process::id())
 }
 
 async fn app(pool: &PgPool) -> Router {
@@ -1098,30 +1101,29 @@ async fn the_secret_is_never_returned_again(pool: PgPool) {
 // accounts by writing the column directly, so a break in this flow shows up
 // here and does not take the whole suite with it.
 
-/// Reads the confirmation token out of Redis.
+/// Reads the one live link of a purpose out of Redis.
 ///
 /// The message is never sent — the mailer is disabled everywhere in this suite —
 /// so the store is where the token has to come from. It stands in for the person
 /// reading their inbox, and the assertion that matters is what happens after.
-async fn issued_token(pool: &PgPool, purpose: &str, email: &str) -> String {
-    let mut conn = oxid::cache::connect(&redis_settings()).await.unwrap();
-    let ns = namespace(pool).await;
-    let user_id = user_id_of(pool, email).await;
-
-    let token: Option<String> =
-        redis::AsyncCommands::get(&mut conn, format!("{ns}:otu:{purpose}:{user_id}"))
-            .await
-            .unwrap();
-
-    assert!(token.is_some(), "no {purpose} token was issued for {email}");
-    token.unwrap_or_default()
+async fn issued_token(pool: &PgPool, purpose: &str) -> String {
+    let mut tokens = issued_tokens(pool, purpose).await;
+    assert_eq!(tokens.len(), 1, "expected exactly one live {purpose} link");
+    tokens.remove(0)
 }
 
-async fn user_id_of(pool: &PgPool, email: &str) -> i64 {
-    sqlx::query_scalar!("SELECT id FROM users WHERE email = $1::text::citext", email)
-        .fetch_one(pool)
+async fn issued_tokens(pool: &PgPool, purpose: &str) -> Vec<String> {
+    let mut conn = oxid::cache::connect(&redis_settings()).await.unwrap();
+    let prefix = format!("{}:ot:{purpose}:", namespace(pool).await);
+
+    let keys: Vec<String> = redis::AsyncCommands::keys(&mut conn, format!("{prefix}*"))
         .await
-        .unwrap()
+        .unwrap();
+
+    keys.iter()
+        .filter_map(|key| key.strip_prefix(&prefix))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The whole path a new account walks: sign up, cannot sign in, spend the link,
@@ -1148,7 +1150,7 @@ async fn confirming_the_address_is_what_unlocks_sign_in(pool: PgPool) {
         .unwrap();
     assert_eq!(blocked.status(), StatusCode::UNAUTHORIZED);
 
-    let token = issued_token(&pool, "v", EMAIL).await;
+    let token = issued_token(&pool, "v").await;
 
     let verify = app
         .clone()
@@ -1208,13 +1210,12 @@ async fn resending_says_nothing_about_whether_the_address_exists(pool: PgPool) {
     assert_eq!(unknown.status(), known.status());
 }
 
-/// Asking twice must leave one working link, not two.
+/// Asking for a second confirmation link must not break the first.
 ///
-/// Every extra live token widens the window an attacker has, and a link that was
-/// forwarded or logged an hour ago should stop working the moment a new one is
-/// requested.
+/// Asking takes only an address, so a request that retired the previous link would
+/// let anyone keep somebody else from ever confirming.
 #[sqlx::test(migrations = "../../migrations")]
-async fn a_new_link_retires_the_previous_one(pool: PgPool) {
+async fn a_new_link_leaves_the_previous_one_working(pool: PgPool) {
     let app = app(&pool).await;
 
     app.clone()
@@ -1225,32 +1226,28 @@ async fn a_new_link_retires_the_previous_one(pool: PgPool) {
         .await
         .unwrap();
 
-    let first = issued_token(&pool, "v", EMAIL).await;
+    let first = issued_token(&pool, "v").await;
 
     app.clone()
         .oneshot(post("/v1/resend-verification", &json!({ "email": EMAIL })))
         .await
         .unwrap();
 
-    let second = issued_token(&pool, "v", EMAIL).await;
-    assert_ne!(first, second, "a fresh token is issued");
+    assert_eq!(
+        issued_tokens(&pool, "v").await.len(),
+        2,
+        "a second link is issued beside the first"
+    );
 
-    let stale = app
-        .clone()
+    let response = app
         .oneshot(post("/v1/verify-email", &json!({ "token": first })))
         .await
         .unwrap();
     assert_eq!(
-        stale.status(),
-        StatusCode::BAD_REQUEST,
-        "the previous link must be dead"
+        response.status(),
+        StatusCode::NO_CONTENT,
+        "the first link must still work"
     );
-
-    let fresh = app
-        .oneshot(post("/v1/verify-email", &json!({ "token": second })))
-        .await
-        .unwrap();
-    assert_eq!(fresh.status(), StatusCode::NO_CONTENT);
 }
 
 /// The reset, end to end: the link survives being checked, dies on save, and
@@ -1275,7 +1272,7 @@ async fn a_reset_sets_the_password_and_ends_every_session(pool: PgPool) {
         .await
         .unwrap();
 
-    let token = issued_token(&pool, "r", EMAIL).await;
+    let token = issued_token(&pool, "r").await;
 
     // Checked on open. Twice, because a refresh or a second tab must not kill it.
     for _ in 0..2 {
@@ -1375,7 +1372,7 @@ async fn a_reset_also_confirms_an_unconfirmed_address(pool: PgPool) {
         .await
         .unwrap();
 
-    let token = issued_token(&pool, "r", EMAIL).await;
+    let token = issued_token(&pool, "r").await;
 
     let saved = app
         .clone()
@@ -1415,7 +1412,7 @@ async fn a_confirmation_token_cannot_be_spent_as_a_reset(pool: PgPool) {
         .await
         .unwrap();
 
-    let token = issued_token(&pool, "v", EMAIL).await;
+    let token = issued_token(&pool, "v").await;
 
     let response = app
         .oneshot(post(
@@ -1480,7 +1477,7 @@ async fn a_confirmed_address_is_not_sent_another_link(pool: PgPool) {
 
     // The token from the signup is still around — `sign_up` confirms the row
     // directly rather than spending it. What must not happen is a *new* one.
-    let before = issued_token(&pool, "v", EMAIL).await;
+    let before = issued_token(&pool, "v").await;
 
     let response = app
         .oneshot(post("/v1/resend-verification", &json!({ "email": EMAIL })))
@@ -1488,7 +1485,7 @@ async fn a_confirmed_address_is_not_sent_another_link(pool: PgPool) {
         .unwrap();
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
 
-    let after = issued_token(&pool, "v", EMAIL).await;
+    let after = issued_token(&pool, "v").await;
 
     assert_eq!(
         before, after,
@@ -1514,7 +1511,7 @@ async fn a_reset_token_cannot_be_spent_as_a_confirmation(pool: PgPool) {
         .await
         .unwrap();
 
-    let token = issued_token(&pool, "r", EMAIL).await;
+    let token = issued_token(&pool, "r").await;
 
     let response = app
         .oneshot(post("/v1/verify-email", &json!({ "token": token })))
@@ -1570,7 +1567,7 @@ async fn a_reset_revokes_api_tokens_too(pool: PgPool) {
         .oneshot(post("/v1/forgot-password", &json!({ "email": EMAIL })))
         .await
         .unwrap();
-    let token = issued_token(&pool, "r", EMAIL).await;
+    let token = issued_token(&pool, "r").await;
 
     let saved = app
         .clone()

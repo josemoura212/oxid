@@ -117,17 +117,21 @@ pub fn router(state: Arc<AppState>, rate_limit: RateLimitSettings) -> anyhow::Re
             "/v1/forgot-password",
             post(accounts::forgot_password).layer(email_limit),
         )
-        // Checked on open, spent on save — two verbs on one path, which is what
-        // keeps a reset link alive between the click and the submit.
+        // Checked on open, spent on save — two steps, which is what keeps a reset
+        // link alive between the click and the submit.
         // Limited like login, and it has to be: the POST spends an Argon2, and
         // `hash_concurrency` is 1. Unlimited, one valid reset link submitted in
         // parallel saturated the only hashing slot in the process and answered
         // 503 to every login and signup in flight.
         .route(
             "/v1/reset-password",
-            get(accounts::check_reset)
+            get(accounts::check_reset_by_query)
                 .post(accounts::reset_password)
                 .layer(expensive_limit.clone()),
+        )
+        .route(
+            "/v1/reset-password/check",
+            post(accounts::check_reset).layer(expensive_limit.clone()),
         )
         .route("/v1/logout", post(accounts::logout))
         // "Sign out everywhere" — revokes every session the caller has, for after

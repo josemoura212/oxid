@@ -111,6 +111,7 @@ impl Account {
         call: impl Future<Output = Result<T, Failure>>,
     ) -> Option<Result<T, Failure>> {
         let user = self.user.get_untracked();
+        user.flatten()?;
         let answer = call.await;
         if self.user.get_untracked() != user {
             return None;
@@ -195,6 +196,16 @@ impl Account {
 /// A failure is only logged: it must not block a working session, and what was not
 /// sent stays in the browser.
 async fn import_saved(account: Account, links: RwSignal<Vec<SavedLink>>) {
+    // Another tab may have saved links this one never read, and a write that failed
+    // left the only copy in memory.
+    links.update(|saved| {
+        for link in storage::load() {
+            if saved.iter().all(|known| known.code != link.code) {
+                saved.push(link);
+            }
+        }
+    });
+
     loop {
         let batch: Vec<SavedLink> =
             links.with_untracked(|saved| saved.iter().take(MAX_IMPORT).cloned().collect());

@@ -581,6 +581,13 @@ pub fn AccountDialog(
         forgot: forgot_action(flow),
     };
 
+    Effect::new(move |before: Option<()>| {
+        account.left.track();
+        if before.is_some() {
+            flow.email.set(String::new());
+        }
+    });
+
     // Back to the form, or reopening would land on "check your inbox" again. The
     // passwords go here and not right after signing in: a manager still deciding
     // whether to offer to save reads the fields.

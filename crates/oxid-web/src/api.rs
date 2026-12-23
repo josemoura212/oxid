@@ -90,7 +90,12 @@ async fn refusal(response: Response) -> Failure {
 
     response.json::<ProblemDetails>().await.map_or_else(
         |_| Failure::Refused {
-            kind: String::new(),
+            // A proxy in the way answers its own page for a server that is down.
+            kind: if status >= 500 {
+                "unavailable".to_owned()
+            } else {
+                String::new()
+            },
             message: format!("{status} {status_text}"),
         },
         |problem| Failure::Refused {

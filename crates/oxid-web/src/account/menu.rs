@@ -15,7 +15,15 @@ const CORNER_ID: &str = "account-button";
 /// Signing in or out takes away the control that had the focus. A frame later the
 /// button that replaced it is in the page.
 pub(super) fn focus_corner() {
-    request_animation_frame(|| focus_on(CORNER_ID));
+    request_animation_frame(|| {
+        // Anything else that has the focus by now was chosen by the person.
+        if document()
+            .active_element()
+            .is_none_or(|focused| focused.tag_name() == "BODY")
+        {
+            focus_on(CORNER_ID);
+        }
+    });
 }
 
 #[component]
@@ -167,6 +175,8 @@ fn SignOutItems(
             } else {
                 api::logout().await
             };
+            // The session was over before the request, so the others were not ended.
+            let unconfirmed = everywhere && answer.is_err();
             match answer {
                 Err(error) if !error.is_signed_out() => {
                     leptos::logging::warn!("could not sign out: {error}");
@@ -177,6 +187,9 @@ fn SignOutItems(
                 // A session that was already over is signed out just the same.
                 Ok(()) | Err(_) => {
                     account.leave();
+                    if unconfirmed {
+                        account.expired.set(true);
+                    }
                     focus_corner();
                 }
             }

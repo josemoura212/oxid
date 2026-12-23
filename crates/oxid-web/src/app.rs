@@ -1,7 +1,7 @@
 //! The page: a form that never leaves on the left, a list or a screen on the
 //! right.
 
-use leptos::prelude::*;
+use leptos::{ev, prelude::*, task::spawn_local};
 
 use crate::{
     account::{Account, AccountButton, AccountDialog, AccountShelf},
@@ -33,27 +33,8 @@ pub fn App() -> impl IntoView {
     // The static HTML declares one language, and screen readers pronounce by it.
     Effect::new(move |_| apply_to_document(locale.get()));
 
-    // Asks once, on mount, whether there is a session. Cheap enough not to
-    // matter and the only way to render the right button on first paint —
-    // guessing "signed out" would make it flicker for whoever is signed in.
-    Effect::new(move |_| {
-        leptos::task::spawn_local(async move {
-            match api::session().await {
-                Ok(user) => {
-                    account.user.set(Some(user));
-                    if user.is_some() {
-                        account.load().await;
-                    }
-                }
-                // Treated as anonymous: the endpoint being unreachable is not a
-                // reason to block a page whose main feature needs no account.
-                Err(error) => {
-                    leptos::logging::warn!("could not read the session: {error}");
-                    account.user.set(Some(None));
-                }
-            }
-        });
-    });
+    Effect::new(move |_| spawn_local(restore_session(account)));
+    follow_other_tabs(account);
 
     view! {
         <header class="site-header">
@@ -137,6 +118,43 @@ pub fn App() -> impl IntoView {
             None => ().into_any(),
         }}
     }
+}
+
+async fn restore_session(account: Account) {
+    match api::session().await {
+        Ok(user) => {
+            account.user.set(Some(user));
+            if user.is_some() {
+                account.load().await;
+            }
+        }
+        // Treated as anonymous: the endpoint being unreachable is not a reason to
+        // block a page whose main feature needs no account.
+        Err(error) => {
+            leptos::logging::warn!("could not read the session: {error}");
+            account.user.set(Some(None));
+        }
+    }
+}
+
+/// Another tab can sign in or out. Unnoticed, links made here would go to an account
+/// this page does not show.
+fn follow_other_tabs(account: Account) {
+    let _listener = window_event_listener(ev::focus, move |_| {
+        let Some(shown) = account.user.get_untracked() else {
+            return;
+        };
+        spawn_local(async move {
+            match api::session().await {
+                // The refused call is what brings up the notice.
+                Ok(None) => account.reload().await,
+                Ok(user) if user != shown && account.user.get_untracked() == Some(shown) => {
+                    let _outcome = window().location().reload();
+                }
+                Ok(_) | Err(_) => {}
+            }
+        });
+    });
 }
 
 #[component]

@@ -11,7 +11,7 @@ use crate::{
     icon::{Glyph, Icon},
     storage::{self, SavedLink},
     url::{split_short, strip_scheme},
-    vault::persist,
+    vault::change,
 };
 
 /// Length of every code the API issues. The meter shows it as the target from
@@ -36,8 +36,9 @@ pub fn Shortener(
     let url = RwSignal::new(String::new());
     let address = RwSignal::new(Address::default());
     let keep = move |made: ShortenResponse| {
-        links.update(|list| storage::prepend(list, SavedLink::from(made)));
-        persist(links, storage_failed);
+        change(links, storage_failed, |list| {
+            storage::prepend(list, SavedLink::from(made));
+        });
     };
 
     // `new_local`: the gloo-net future is not `Send`, and wasm is single
@@ -75,15 +76,6 @@ pub fn Shortener(
                 address.update(|chosen| chosen.alias.clear());
             }
             answer
-        }
-    });
-
-    Effect::new(move |before: Option<()>| {
-        account.left.track();
-        if before.is_some() {
-            action.clear();
-            url.set(String::new());
-            address.set(Address::default());
         }
     });
 
@@ -127,6 +119,21 @@ fn ShortenForm(
     let invalid = Signal::derive(move || {
         answer.with(|answer| matches!(answer, Some(Err(error)) if is_url_error(error)))
     });
+    let sent = StoredValue::new(None::<ActionAbortHandle>);
+
+    Effect::new(move |before: Option<()>| {
+        account.left.track();
+        if before.is_some() {
+            // `clear` does not stop a call in flight, and its answer would be shown to
+            // whoever is here next.
+            if let Some(handle) = sent.try_update_value(Option::take).flatten() {
+                handle.abort();
+            }
+            action.clear();
+            url.set(String::new());
+            address.set(Address::default());
+        }
+    });
 
     let submit = move |event: SubmitEvent| {
         event.prevent_default();
@@ -138,7 +145,7 @@ fn ShortenForm(
         url.set(long.clone());
         let request = address.with_untracked(|chosen| shorten_request(long, chosen));
         action.clear();
-        action.dispatch((request, user.is_some()));
+        sent.set_value(Some(action.dispatch((request, user.is_some()))));
     };
 
     view! {
@@ -264,7 +271,7 @@ fn Meter(url: RwSignal<String>, address: RwSignal<Address>, answer: Answer) -> i
     let to = move || issued().map_or_else(target, |(_, code)| code);
 
     view! {
-        <div class="meter" class:is-compressed=move || share().is_some() aria-hidden="true">
+        <div class="meter" aria-hidden="true">
             <span class="meter__num">{from}</span>
             <span class="meter__track">
                 <span class="meter__fill" style:width=move || format!("{:.2}%", width())></span>

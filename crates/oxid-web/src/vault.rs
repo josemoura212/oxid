@@ -21,8 +21,9 @@ pub fn BrowserVault(
         // Before the row goes: the button that has the focus goes with it.
         let next = links.with_untracked(|list| heir(list, &code).map(remove_id));
         focus_on(next.as_deref().unwrap_or(TITLE_ID));
-        links.update(|list| list.retain(|saved| saved.code != code));
-        persist(links, storage_failed);
+        change(links, storage_failed, |list| {
+            list.retain(|saved| saved.code != code);
+        });
     });
 
     let tally = move || {
@@ -132,9 +133,22 @@ pub fn focus_on(id: &str) {
     }
 }
 
-/// `with_untracked` rather than `read_untracked`: the borrow ends with the
-/// closure instead of living until the end of the `if let`.
-pub fn persist(links: RwSignal<Vec<SavedLink>>, storage_failed: RwSignal<bool>) {
+/// Edits what storage holds, not what is on screen: another tab may have written
+/// since this one read. After a failed write the screen has the only copy.
+pub fn change(
+    links: RwSignal<Vec<SavedLink>>,
+    storage_failed: RwSignal<bool>,
+    edit: impl FnOnce(&mut Vec<SavedLink>),
+) {
+    let only_copy = storage_failed.get_untracked();
+    links.update(|list| {
+        if !only_copy {
+            *list = storage::load();
+        }
+        edit(list);
+    });
+
+    // `with_untracked` rather than `read_untracked`: the borrow ends with the closure.
     match links.with_untracked(|list| storage::save(list)) {
         Ok(()) => storage_failed.set(false),
         Err(error) => {

@@ -647,11 +647,7 @@ async fn each_flow_mails_an_address_five_times_an_hour(pool: PgPool) {
 
     let pattern = format!("{}:mail:*", namespace(&pool).await);
     let counters: Vec<String> = redis().await.keys(pattern).await.unwrap();
-    assert_eq!(
-        counters.len(),
-        3,
-        "one allowance per flow, for every spelling"
-    );
+    assert_eq!(counters.len(), 6, "two counts per flow, for every spelling");
     for counter in &counters {
         assert!(!counter.contains('@'), "the store holds no address");
         let lifetime: i64 = redis().await.ttl(counter).await.unwrap();
@@ -693,7 +689,48 @@ async fn an_allowance_covers_what_the_database_calls_one_address(pool: PgPool) {
     .unwrap();
     let pattern = format!("{}:mail:*", namespace(&pool).await);
     let counters: Vec<String> = redis().await.keys(pattern).await.unwrap();
-    assert_eq!(counters.len(), if one_address { 1 } else { 2 });
+    assert_eq!(counters.len(), if one_address { 2 } else { 4 });
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn tagged_addresses_count_as_one_inbox(pool: PgPool) {
+    let app = app(&pool).await;
+    let mut redis = redis().await;
+
+    for (path, flow) in [
+        ("/v1/signup", "signup"),
+        ("/v1/resend-verification", "verify"),
+        ("/v1/forgot-password", "reset"),
+    ] {
+        for email in ["ana+one@example.com", "ana+two@example.com"] {
+            let body = json!({ "email": email, "password": PASSWORD });
+            let response = send(&app, "POST", path, "", &body).await;
+            assert!(response.status().is_success(), "{path}");
+        }
+
+        let pattern = format!("{}:mail:{flow}-inbox:*", namespace(&pool).await);
+        let inboxes: Vec<String> = redis.keys(pattern).await.unwrap();
+        assert_eq!(inboxes.len(), 1, "{path}");
+        let count: u64 = redis.get(inboxes.first().unwrap()).await.unwrap();
+        assert_eq!(count, 2, "{path}");
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn an_unreachable_session_store_is_not_a_signed_out_answer(pool: PgPool) {
+    let cookie = sign_up(&app(&pool).await, &pool).await;
+    let (sessions, proxy) = redis_with_a_switch().await;
+    let cut_off = app_with(&pool, sessions, redis().await).await;
+    stop(proxy).await;
+
+    for path in ["/v1/session", "/v1/me"] {
+        assert_eq!(
+            status_of(&cut_off, path, &cookie).await,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{path}"
+        );
+    }
+    assert_eq!(status_of(&cut_off, "/v1/session", "").await, StatusCode::OK);
 }
 
 #[sqlx::test(migrations = "../../migrations")]

@@ -93,6 +93,18 @@ fn lang_of(headers: &HeaderMap) -> Lang {
     )
 }
 
+/// The address without its `+tag`. Only for counting messages: whether the tag is
+/// dropped is up to the provider, so it never decides which account this is.
+fn untagged(email: &str) -> String {
+    match email.split_once('@') {
+        Some((local, domain)) => {
+            let inbox = local.split_once('+').map_or(local, |(inbox, _)| inbox);
+            format!("{inbox}@{domain}")
+        }
+        None => email.to_owned(),
+    }
+}
+
 /// Hands a message to a background task and returns immediately.
 ///
 /// **The send must not be on the response path.** Resend is an HTTPS call to
@@ -191,7 +203,10 @@ async fn issue(state: &AppState, purpose: Purpose, holder: Holder) -> Option<Str
         .ok()
 }
 
-/// Counts this request against the address. `false` once `flow` has had its share.
+/// Counts this request against the address and against its inbox. `false` once either
+/// has had its share of `flow`.
+///
+/// Most providers drop the tag, so `ana+1@` and `ana+2@` are two accounts and one inbox.
 ///
 /// Called before the account is looked up, so a store that is down answers the
 /// same 503 whether or not there is one.
@@ -201,20 +216,28 @@ async fn within_mail_limit(
     email: &str,
 ) -> Result<bool, AppError> {
     let address = repo::folded_email(&state.db_pool, email).await?;
-    let within = state
-        .tokens
-        .claim_message(flow, &address)
-        .await
-        .map_err(|err| {
-            tracing::error!(%err, flow, "could not count a message against its address");
-            AppError::Unavailable
-        })?;
+    let inbox_flow = format!("{flow}-inbox");
 
-    if !within {
-        tracing::warn!(flow, "message limit reached for an address, nothing sent");
+    for (counter, counted) in [(flow, address.as_str()), (&inbox_flow, &untagged(&address))] {
+        let within = state
+            .tokens
+            .claim_message(counter, counted)
+            .await
+            .map_err(|err| {
+                tracing::error!(%err, counter, "could not count a message against its address");
+                AppError::Unavailable
+            })?;
+
+        if !within {
+            tracing::warn!(
+                counter,
+                "message limit reached for an address, nothing sent"
+            );
+            return Ok(false);
+        }
     }
 
-    Ok(within)
+    Ok(true)
 }
 
 /// Creates an account and mails a confirmation link — or mails a warning to an

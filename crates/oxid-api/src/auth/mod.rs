@@ -157,7 +157,7 @@ async fn resolve(parts: &Parts, state: &Arc<AppState>) -> Result<Option<i64>, Ap
         return Ok(Some(holder.user_id));
     }
 
-    Ok(resolve_token(parts, state).await)
+    resolve_token(parts, state).await
 }
 
 /// The session cookie alone. Split out because [`WebSession`] needs exactly this
@@ -167,7 +167,11 @@ async fn resolve_cookie(parts: &Parts, state: &Arc<AppState>) -> Result<Option<H
     let Some(cookie) = jar.get(SESSION_COOKIE) else {
         return Ok(None);
     };
-    let Some(holder) = state.sessions.find(cookie.value()).await else {
+    let found = state.sessions.find(cookie.value()).await.map_err(|err| {
+        tracing::error!(%err, "could not look up a session");
+        AppError::Unavailable
+    })?;
+    let Some(holder) = found else {
         return Ok(None);
     };
 
@@ -182,18 +186,24 @@ async fn resolve_cookie(parts: &Parts, state: &Arc<AppState>) -> Result<Option<H
 /// anything without our prefix before the database is touched, so an endpoint
 /// sprayed with junk credentials does not turn into a query per attempt.
 ///
-/// A database failure reads as "not authenticated" rather than an error, matching
-/// how the session store already treats a Redis blink: answering 500 across the
-/// authenticated surface because a lookup failed is worse than treating the
-/// caller as anonymous, and the anonymous path works.
-async fn resolve_token(parts: &Parts, state: &Arc<AppState>) -> Option<i64> {
-    let header = parts.headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-    let secret = token::from_header(header)?;
+/// A database failure is an error: read as anonymous, a link shortened with the
+/// token would be created without its owner.
+async fn resolve_token(parts: &Parts, state: &Arc<AppState>) -> Result<Option<i64>, AppError> {
+    let secret = parts
+        .headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(token::from_header);
+    let Some(secret) = secret else {
+        return Ok(None);
+    };
 
     repo::touch_token(&state.db_pool, &token::digest(secret))
         .await
-        .ok()
-        .flatten()
+        .map_err(|err| {
+            tracing::error!(%err, "could not look up an API token");
+            AppError::Unavailable
+        })
 }
 
 impl FromRequestParts<Arc<AppState>> for Session {

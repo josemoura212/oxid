@@ -107,6 +107,7 @@ async fn generated(
         code,
         short_url,
         long_url: long_url.to_owned(),
+        owned: owner_id.is_some(),
     })
 }
 
@@ -157,5 +158,6 @@ async fn named(
         code,
         short_url: named_url(&domain.host, alias),
         long_url: target.long_url,
+        owned: true,
     })
 }

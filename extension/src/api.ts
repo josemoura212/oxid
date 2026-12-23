@@ -14,7 +14,7 @@ export const DEFAULT_BASE = "https://oxid.uk";
 const TOKEN_KEY = "token";
 const BASE_KEY = "base";
 
-/** What a shorten produced. Mirrors `oxid_shared::ShortenResponse`. */
+/** What a shorten produced: the part of `oxid_shared::ShortenResponse` used here. */
 export interface Shortened {
   code: string;
   short_url: string;

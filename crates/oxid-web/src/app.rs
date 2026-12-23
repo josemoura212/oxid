@@ -1,6 +1,8 @@
 //! The page: a form that never leaves on the left, a list or a screen on the
 //! right.
 
+use std::time::Duration;
+
 use leptos::{ev, prelude::*, task::spawn_local};
 
 use crate::{
@@ -120,8 +122,17 @@ pub fn App() -> impl IntoView {
     }
 }
 
+const SESSION_RETRY: Duration = Duration::from_secs(10);
+
 async fn restore_session(account: Account) {
-    match api::session().await {
+    let shown = account.user.get_untracked();
+    let answer = api::session().await;
+    // Somebody signed in while the answer was on its way.
+    if account.user.get_untracked() != shown {
+        return;
+    }
+
+    match answer {
         Ok(user) => {
             account.user.set(Some(user));
             if user.is_some() {
@@ -133,6 +144,15 @@ async fn restore_session(account: Account) {
         Err(error) => {
             leptos::logging::warn!("could not read the session: {error}");
             account.user.set(Some(None));
+            // The session may still be open, and "sign in" on screen says it is not.
+            set_timeout(
+                move || {
+                    if account.user.get_untracked() == Some(None) {
+                        spawn_local(restore_session(account));
+                    }
+                },
+                SESSION_RETRY,
+            );
         }
     }
 }

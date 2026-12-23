@@ -41,9 +41,11 @@ axum-extra.workspace = true
 # writes the click worker needs — ClickHouse punishes small frequent inserts.
 clickhouse.workspace = true
 config.workspace = true
+getrandom.workspace = true
 hex.workspace = true
 sha2.workspace = true
 redis.workspace = true
+rustls.workspace = true
 secrecy.workspace = true
 serde.workspace = true
 reqwest.workspace = true

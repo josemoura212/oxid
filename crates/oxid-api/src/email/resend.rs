@@ -11,14 +11,6 @@ use super::{MailError, Message};
 
 const ENDPOINT: &str = "https://api.resend.com/emails";
 
-/// How long a send may take before it is abandoned.
-///
-/// Bounded because this runs inside a request handler: the account is already
-/// created and the response is waiting on it. A provider that hangs would hold a
-/// connection and make signup look broken over something the person can retry
-/// from the resend button.
-const TIMEOUT_SECONDS: u64 = 10;
-
 #[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
@@ -54,22 +46,7 @@ struct Payload<'a> {
 impl Client {
     pub fn new(api_key: &str, from: &str) -> Self {
         Self {
-            // Built once and cloned: a `reqwest::Client` owns the connection pool,
-            // and constructing one per message would open a fresh TLS session
-            // every time.
-            http: reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(TIMEOUT_SECONDS))
-                .build()
-                .unwrap_or_else(|err| {
-                    // The default client has **no timeout**, so falling back
-                    // silently would trade the bounded send this type promises
-                    // for one that can hang forever — inside a request handler.
-                    // Building a client only fails on a broken TLS backend, which
-                    // is a deployment problem worth a loud line rather than a
-                    // quiet downgrade.
-                    tracing::error!(%err, "falling back to an HTTP client with no timeout");
-                    reqwest::Client::default()
-                }),
+            http: crate::http::client(),
             api_key: SecretString::from(api_key.to_owned()),
             from: from.to_owned(),
         }

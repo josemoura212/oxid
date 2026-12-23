@@ -5,6 +5,7 @@ pub mod codec;
 pub mod configuration;
 pub mod email;
 pub mod error;
+pub mod http;
 pub mod metrics;
 pub mod repo;
 pub mod routes;

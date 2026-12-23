@@ -63,7 +63,8 @@ pub(super) async fn create(
         return Err(AppError::InvalidInput("too many tokens"));
     }
 
-    let minted = token::mint();
+    let minted =
+        token::mint().map_err(|_| AppError::Internal("the system random source failed"))?;
     let id = repo::create_token(&state.db_pool, session.user_id, name, &minted.hash).await?;
 
     let created = repo::list_tokens(&state.db_pool, session.user_id)

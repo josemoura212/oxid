@@ -8,11 +8,12 @@
 use std::{sync::Arc, time::Duration};
 
 use argon2::{
-    Algorithm, Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier, Version,
-    password_hash::{SaltString, rand_core::OsRng},
+    Algorithm, Argon2, Params, PasswordHasher, PasswordVerifier, Version,
+    password_hash::phc::PasswordHash,
 };
 use tokio::sync::{Semaphore, SemaphorePermit};
 
+use super::random_hex;
 use crate::error::AppError;
 
 /// Memory cost, in kibibytes. 19 MiB is the OWASP recommendation for Argon2id
@@ -41,10 +42,8 @@ fn hasher() -> Result<Argon2<'static>, AppError> {
 /// Returns a PHC string: algorithm, parameters and salt travel with the digest,
 /// so raising the cost later does not invalidate stored passwords.
 pub fn hash(password: &str) -> Result<String, AppError> {
-    let salt = SaltString::generate(&mut OsRng);
-
     hasher()?
-        .hash_password(password.as_bytes(), &salt)
+        .hash_password(password.as_bytes())
         .map(|hash| hash.to_string())
         .map_err(|_| AppError::Internal("failed to hash password"))
 }
@@ -85,8 +84,9 @@ impl Decoy {
     /// Fails the boot rather than degrading. A service that cannot build this
     /// cannot serve logins without leaking which accounts exist.
     pub fn generate() -> Result<Self, AppError> {
-        let salt = SaltString::generate(&mut OsRng);
-        hash(salt.as_str()).map(Self)
+        let unknown = random_hex::<16>()
+            .map_err(|_| AppError::Internal("the system random source failed"))?;
+        hash(&unknown).map(Self)
     }
 }
 

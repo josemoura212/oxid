@@ -713,8 +713,9 @@ async fn the_overview_counts_a_link_older_than_the_newest_fifty(pool: PgPool) {
         .unwrap()
         .unwrap();
     let minted = token::mint().unwrap();
-    repo::create_token(&pool, owner, "tests", &minted.hash)
+    repo::create_token(&pool, owner, 0, "tests", &minted.hash)
         .await
+        .unwrap()
         .unwrap();
 
     // Inserted oldest first, with ids chosen here: ClickHouse outlives the test

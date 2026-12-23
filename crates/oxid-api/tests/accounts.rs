@@ -203,6 +203,7 @@ async fn app_with(pool: &PgPool, sessions: ConnectionManager, tokens: Connection
         mailer: Mailer::disabled(),
         site_url: BASE_URL.to_owned(),
         dns: Dns::Fixed(Vec::new()),
+        edge: None,
         require_confirmation: true,
         base_url: BASE_URL.to_owned(),
         proxy_hops: NonZeroUsize::MIN,

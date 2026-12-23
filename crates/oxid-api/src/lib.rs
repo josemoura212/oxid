@@ -4,6 +4,7 @@ pub mod cache;
 pub mod codec;
 pub mod configuration;
 pub mod dns;
+pub mod edge;
 pub mod email;
 pub mod error;
 pub mod http;

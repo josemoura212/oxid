@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE domains\n        SET verified_at = NULL, live = FALSE\n        WHERE host = $1 AND id <> $2 AND verified_at IS NOT NULL\n          AND verification_token <> ALL ($3)\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "02075d5e9bca244f01db182379704bc55670d5b5a919b3154fb8c9c2d372b4dc"
+}

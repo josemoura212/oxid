@@ -13,6 +13,7 @@ use crate::{
     cache::{self, Cache},
     configuration::Settings,
     dns::Dns,
+    edge::{self, Edge},
     email::Mailer,
     http,
 };
@@ -33,6 +34,8 @@ pub struct AppState {
     pub site_url: String,
     /// Reads the TXT record that proves an account controls a custom domain.
     pub dns: Dns,
+    /// Opens a proved domain at the CDN. `None` where that is done by hand.
+    pub edge: Option<Edge>,
     /// Whether an unconfirmed address may sign in. See
     /// [`crate::configuration::EmailSettings::require_confirmation`] for what
     /// turning it off costs.
@@ -91,6 +94,12 @@ impl AppState {
             "email configured"
         );
 
+        let edge = settings
+            .edge
+            .as_ref()
+            .map(|settings| Edge::new(edge::CLOUDFLARE, settings));
+        tracing::info!(managed = edge.is_some(), "custom domains configured");
+
         let decoy = Decoy::generate().context("failed to build the login decoy hash")?;
         let hasher = Hasher::new(
             settings.rate_limit.hash_concurrency,
@@ -120,6 +129,7 @@ impl AppState {
             mailer,
             site_url: settings.email.site_url.clone(),
             dns: Dns::Https(http::client()),
+            edge,
             require_confirmation: settings.email.require_confirmation,
             clicks_tx,
             clicks,

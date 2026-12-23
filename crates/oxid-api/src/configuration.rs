@@ -20,6 +20,20 @@ pub struct Settings {
     pub session: SessionSettings,
     pub analytics: AnalyticsSettings,
     pub email: EmailSettings,
+    /// Absent when nothing in front of the service has to be told about the domains
+    /// accounts bring. Only the environment sets it: all three values or none.
+    #[serde(default)]
+    pub edge: Option<EdgeSettings>,
+}
+
+/// Where custom domains are registered. See [`crate::edge`].
+#[derive(Debug, Clone, Deserialize)]
+pub struct EdgeSettings {
+    pub api_token: SecretString,
+    pub zone_id: String,
+    /// The host the CDN reaches this service on for those domains. The proxy there
+    /// needs a certificate for it.
+    pub origin: String,
 }
 
 /// Which mailer is wired, and what the wired one needs.
@@ -547,6 +561,16 @@ impl Settings {
             }
         }
 
+        if let Some(edge) = &self.edge {
+            check_present(
+                &mut problems,
+                "edge.api_token",
+                edge.api_token.expose_secret(),
+            );
+            check_present(&mut problems, "edge.zone_id", &edge.zone_id);
+            check_present(&mut problems, "edge.origin", &edge.origin);
+        }
+
         if self.analytics.backend == AnalyticsBackend::ClickHouse {
             check_present(
                 &mut problems,
@@ -708,6 +732,28 @@ mod tests {
             assemble("production", &without).is_err(),
             "a missing Resend key must fail the boot, not be defaulted away"
         );
+    }
+
+    /// The Secret behind `edge` is optional in the Deployment, so its absence has to
+    /// boot and half of it must not.
+    #[test]
+    fn the_edge_is_all_or_nothing() {
+        let without = assemble("production", &CLUSTER_ENV).unwrap();
+        assert!(without.edge.is_none());
+
+        let half = [CLUSTER_ENV.as_slice(), &[("edge.api_token", "placeholder")]].concat();
+        assert!(assemble("production", &half).is_err());
+
+        let whole = [
+            half.as_slice(),
+            &[("edge.zone_id", "abc123"), ("edge.origin", "")],
+        ]
+        .concat();
+        let problems = assemble("production", &whole)
+            .unwrap()
+            .validate(super::Environment::Production)
+            .unwrap_err();
+        assert_eq!(problems.problems().len(), 1, "{problems}");
     }
 
     /// The other provider selects and deserializes from the environment alone.

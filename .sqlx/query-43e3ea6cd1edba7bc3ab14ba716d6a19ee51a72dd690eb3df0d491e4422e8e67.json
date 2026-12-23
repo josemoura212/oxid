@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT id, host, verification_token, reserved_names, verified_at\n        FROM domains\n        WHERE owner_id = $1\n        ORDER BY host\n        ",
+  "query": "\n        SELECT id, host, verification_token, reserved_names, verified_at, live\n        FROM domains\n        WHERE owner_id = $1\n        ORDER BY host\n        ",
   "describe": {
     "columns": [
       {
@@ -57,6 +57,17 @@
             "name": "verified_at"
           }
         }
+      },
+      {
+        "ordinal": 5,
+        "name": "live",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "domains",
+            "name": "live"
+          }
+        }
       }
     ],
     "parameters": {
@@ -69,8 +80,9 @@
       false,
       false,
       false,
-      true
+      true,
+      false
     ]
   },
-  "hash": "363bc1bbb8d28fc6ac8fd275d493d5af2f41e12799854b52e545581eca479248"
+  "hash": "43e3ea6cd1edba7bc3ab14ba716d6a19ee51a72dd690eb3df0d491e4422e8e67"
 }

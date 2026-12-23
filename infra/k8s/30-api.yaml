@@ -53,6 +53,21 @@ spec:
             - name: APP_EMAIL__RESEND__API_KEY
               valueFrom:
                 secretKeyRef: { name: oxid-email, key: resend-api-key }
+            # Opens custom domains at the CDN. Optional: without the Secret the
+            # service proves domains and opening them is done by hand. Half a
+            # Secret stops the boot.
+            #   kubectl create secret generic oxid-edge -n oxid \
+            #     --from-literal=api-token=... --from-literal=zone-id=... \
+            #     --from-literal=origin=customers.example.com
+            - name: APP_EDGE__API_TOKEN
+              valueFrom:
+                secretKeyRef: { name: oxid-edge, key: api-token, optional: true }
+            - name: APP_EDGE__ZONE_ID
+              valueFrom:
+                secretKeyRef: { name: oxid-edge, key: zone-id, optional: true }
+            - name: APP_EDGE__ORIGIN
+              valueFrom:
+                secretKeyRef: { name: oxid-edge, key: origin, optional: true }
 
           ports:
             - containerPort: 3000

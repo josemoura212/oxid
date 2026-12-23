@@ -7,15 +7,17 @@
 
 use std::{
     num::NonZeroUsize,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use axum::{
-    Router,
+    Json, Router,
     body::Body,
-    http::{Method, Request, StatusCode, header},
+    extract::{Path, Query, State},
+    http::{HeaderMap, Method, Request, StatusCode, header},
     response::Response,
+    routing::{get, patch},
 };
 use http_body_util::BodyExt;
 use oxid::{
@@ -28,14 +30,15 @@ use oxid::{
     },
     cache::{self, Cache},
     codec,
-    configuration::{CacheSettings, RateLimitSettings},
+    configuration::{CacheSettings, EdgeSettings, RateLimitSettings},
     dns::Dns,
+    edge::Edge,
     email::Mailer,
     repo, routes,
     state::AppState,
 };
 use oxid_shared::{DomainSummary, LinkPage, OwnedLink, ShortenResponse};
-use serde::de::DeserializeOwned;
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tower::ServiceExt;
@@ -49,6 +52,10 @@ const OTHER_URL: &str = "https://example.com/second";
 
 /// `records` is what every TXT lookup answers.
 fn app(pool: PgPool, cache: Cache, records: Vec<String>) -> Router {
+    managed_app(pool, cache, records, None)
+}
+
+fn managed_app(pool: PgPool, cache: Cache, records: Vec<String>, edge: Option<Edge>) -> Router {
     let state = Arc::new(AppState {
         db_pool: pool,
         cache,
@@ -57,6 +64,7 @@ fn app(pool: PgPool, cache: Cache, records: Vec<String>) -> Router {
         mailer: Mailer::disabled(),
         site_url: BASE_URL.to_owned(),
         dns: Dns::Fixed(records),
+        edge,
         require_confirmation: true,
         base_url: BASE_URL.to_owned(),
         proxy_hops: NonZeroUsize::MIN,
@@ -531,4 +539,225 @@ async fn an_unreachable_database_is_unavailable_and_not_missing(pool: PgPool) {
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{host}");
         assert!(response.headers().contains_key(header::RETRY_AFTER));
     }
+}
+
+/// What the CDN's API holds, answering the way the real one was seen to.
+#[derive(Default)]
+struct FakeCdn {
+    hosts: Vec<FakeHost>,
+    /// Hosts of other people, that only the total shows.
+    others: usize,
+    rechecks: usize,
+    broken: bool,
+}
+
+struct FakeHost {
+    sent: Registration,
+    status: &'static str,
+    certificate: &'static str,
+}
+
+#[derive(Clone, Deserialize)]
+struct Registration {
+    hostname: String,
+    custom_origin_server: String,
+    ssl: Value,
+}
+
+type Cdn = Arc<Mutex<FakeCdn>>;
+
+async fn cdn_list(
+    State(cdn): State<Cdn>,
+    headers: HeaderMap,
+    Query(filter): Query<Vec<(String, String)>>,
+) -> (StatusCode, Json<Value>) {
+    let cdn = cdn.lock().unwrap();
+    if headers
+        .get(header::AUTHORIZATION)
+        .is_none_or(|sent| sent != "Bearer token")
+    {
+        return (StatusCode::UNAUTHORIZED, Json(json!({})));
+    }
+    if cdn.broken {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({})));
+    }
+    let wanted = filter.iter().find(|(key, _)| key == "hostname");
+    let found: Vec<Value> = cdn
+        .hosts
+        .iter()
+        .filter(|host| wanted.is_none_or(|(_, name)| host.sent.hostname == *name))
+        .map(|host| {
+            json!({
+                "id": host.sent.hostname,
+                "status": host.status,
+                "ssl": { "status": host.certificate },
+            })
+        })
+        .collect();
+    let total = if wanted.is_some() {
+        found.len()
+    } else {
+        found.len().saturating_add(cdn.others)
+    };
+
+    (
+        StatusCode::OK,
+        Json(json!({ "result": found, "result_info": { "total_count": total } })),
+    )
+}
+
+async fn cdn_register(State(cdn): State<Cdn>, Json(sent): Json<Registration>) -> StatusCode {
+    cdn.lock().unwrap().hosts.push(FakeHost {
+        sent,
+        status: "pending",
+        certificate: "initializing",
+    });
+    StatusCode::CREATED
+}
+
+async fn cdn_recheck(State(cdn): State<Cdn>, Path(_id): Path<String>) -> StatusCode {
+    let mut cdn = cdn.lock().unwrap();
+    cdn.rechecks = cdn.rechecks.saturating_add(1);
+    StatusCode::OK
+}
+
+async fn cdn_remove(State(cdn): State<Cdn>, Path(id): Path<String>) -> StatusCode {
+    cdn.lock()
+        .unwrap()
+        .hosts
+        .retain(|host| host.sent.hostname != id);
+    StatusCode::OK
+}
+
+async fn fake_cdn() -> (Cdn, Edge) {
+    let cdn = Cdn::default();
+    let api = Router::new()
+        .route(
+            "/zones/zone/custom_hostnames",
+            get(cdn_list).post(cdn_register),
+        )
+        .route(
+            "/zones/zone/custom_hostnames/{id}",
+            patch(cdn_recheck).delete(cdn_remove),
+        )
+        .with_state(cdn.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, api).await });
+
+    let edge = Edge::new(
+        &format!("http://{address}"),
+        &EdgeSettings {
+            api_token: "token".to_owned().into(),
+            zone_id: "zone".to_owned(),
+            origin: "customers.oxid.test".to_owned(),
+        },
+    );
+    (cdn, edge)
+}
+
+/// The domain connected, with its record published and the edge in charge of it.
+async fn managed(pool: &PgPool, secret: &str, edge: Edge) -> Router {
+    let domain = connect(&plain_app(pool), secret, HOST, &[]).await;
+    managed_app(
+        pool.clone(),
+        Cache::disabled(),
+        vec![domain.txt_value],
+        Some(edge),
+    )
+}
+
+async fn disconnect(app: &Router, secret: &str) -> StatusCode {
+    let uri = format!("/v1/domains/{HOST}");
+    call(app, Method::DELETE, &uri, Some(secret), None)
+        .await
+        .status()
+}
+
+async fn listed(app: &Router, secret: &str) -> DomainSummary {
+    let domains: Vec<DomainSummary> =
+        read(call(app, Method::GET, "/v1/domains", Some(secret), None).await).await;
+    domains.into_iter().next().unwrap()
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_proved_domain_is_registered_once_and_opens_when_the_edge_says_so(pool: PgPool) {
+    let owner = account(&pool, "ana@example.com").await;
+    let (cdn, edge) = fake_cdn().await;
+    let app = managed(&pool, &owner, edge).await;
+
+    let proved: DomainSummary = read(verify(&app, &owner, HOST).await).await;
+    assert!(proved.verified_at.is_some());
+    assert_eq!(proved.live, Some(false));
+    let sent = cdn.lock().unwrap().hosts[0].sent.clone();
+    assert_eq!(sent.hostname, HOST);
+    assert_eq!(sent.custom_origin_server, "customers.oxid.test");
+    assert_eq!(sent.ssl["method"], "http");
+
+    // Pointed here, and the certificate still on its way.
+    cdn.lock().unwrap().hosts[0].status = "active";
+    let waiting: DomainSummary = read(verify(&app, &owner, HOST).await).await;
+    assert_eq!(waiting.live, Some(false));
+    assert_eq!(cdn.lock().unwrap().rechecks, 1);
+
+    cdn.lock().unwrap().hosts[0].certificate = "active";
+    let open: DomainSummary = read(verify(&app, &owner, HOST).await).await;
+    assert_eq!(open.live, Some(true));
+    assert_eq!(listed(&app, &owner).await.live, Some(true));
+    assert_eq!(cdn.lock().unwrap().hosts.len(), 1);
+
+    // The edge drops a domain that stopped pointing here. Checking brings it back.
+    cdn.lock().unwrap().hosts.clear();
+    let dropped: DomainSummary = read(verify(&app, &owner, HOST).await).await;
+    assert_eq!(dropped.live, Some(false));
+    assert_eq!(cdn.lock().unwrap().hosts.len(), 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn nothing_reaches_the_edge_before_the_proof(pool: PgPool) {
+    let owner = account(&pool, "ana@example.com").await;
+    let (cdn, edge) = fake_cdn().await;
+    connect(&plain_app(&pool), &owner, HOST, &[]).await;
+    let app = managed_app(pool, Cache::disabled(), Vec::new(), Some(edge));
+
+    let unproved: DomainSummary = read(verify(&app, &owner, HOST).await).await;
+    assert_eq!(unproved.verified_at, None);
+    assert_eq!(cdn.lock().unwrap().hosts.len(), 0);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_full_or_failing_edge_is_said_and_keeps_the_proof(pool: PgPool) {
+    let owner = account(&pool, "ana@example.com").await;
+    let (cdn, edge) = fake_cdn().await;
+    let app = managed(&pool, &owner, edge).await;
+
+    cdn.lock().unwrap().others = 100;
+    let full = verify(&app, &owner, HOST).await;
+    assert_eq!(full.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(cdn.lock().unwrap().hosts.len(), 0);
+
+    let domain = listed(&app, &owner).await;
+    assert!(domain.verified_at.is_some());
+    assert_eq!(domain.live, Some(false));
+
+    cdn.lock().unwrap().broken = true;
+    let failed = verify(&app, &owner, HOST).await;
+    assert_eq!(failed.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(disconnect(&app, &owner).await, StatusCode::NO_CONTENT);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn only_the_holder_takes_the_domain_off_the_edge(pool: PgPool) {
+    let holder = account(&pool, "ana@example.com").await;
+    let other = account(&pool, "bruno@example.com").await;
+    let (cdn, edge) = fake_cdn().await;
+    let app = managed(&pool, &holder, edge).await;
+    verify(&app, &holder, HOST).await;
+    connect(&app, &other, HOST, &[]).await;
+
+    assert_eq!(disconnect(&app, &other).await, StatusCode::NO_CONTENT);
+    assert_eq!(cdn.lock().unwrap().hosts.len(), 1);
+
+    assert_eq!(disconnect(&app, &holder).await, StatusCode::NO_CONTENT);
+    assert_eq!(cdn.lock().unwrap().hosts.len(), 0);
 }

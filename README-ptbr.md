@@ -225,6 +225,10 @@ curl -X POST http://127.0.0.1:3000/v1/domains/go.example.com/verify \
   -H "Authorization: Bearer $OXID_TOKEN"
 ```
 
+O domínio segue o registro TXT. Se ele mudar de dono, a conferência do novo dono
+passa o domínio para a conta dele assim que o registro anterior some, e os nomes da
+conta anterior param de funcionar em até um minuto.
+
 Crie o link. O nome tem até 40 caracteres: letras minúsculas, dígitos e hifens
 entre eles. Envie `domain` como a API devolveu:
 
@@ -250,7 +254,7 @@ com `302`, porque o destino pode mudar.
 | Chamada | Respostas |
 |---|---|
 | `POST /v1/domains` | `200`; `400` domínio ou nome reservado inválido, domínios demais; `401` |
-| `POST /v1/domains/{host}/verify` | `200`; `401`; `404`; `409` outra conta já provou a posse |
+| `POST /v1/domains/{host}/verify` | `200`; `401`; `404`; `409` outra conta provou a posse e o registro dela continua publicado |
 | `DELETE /v1/domains/{host}` | `204`; `401`; `404`; `409` ainda há links |
 | `POST /v1/shorten` com nome | `200`, o mesmo link se repetido; `400` só um entre `domain` e `alias`, nome ou URL inválidos; `401`; `404` domínio de outra conta ou não verificado; `409` nome em uso ou reservado (`v1` e `health` sempre são) |
 | `PATCH /v1/urls/{code}` | `200`; `400`; `401`; `404` não é um link com nome seu |

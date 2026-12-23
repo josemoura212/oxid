@@ -987,6 +987,49 @@ endereço, ou não tem conta — e o produto não diz qual.
 
 ---
 
+## Etapa 17 — Nome escolhido em domínio próprio
+
+Uma conta conecta um domínio, prova que é dela e cria links com o nome que quiser, como
+`https://go.exemplo.com/lancamento`. O código gerado continua só no domínio do serviço.
+
+- [x] Tabela `domains`; `short_codes` ganha `domain_id`, `alias` e `url_changed_at`, todas
+      nulas para código gerado
+- [x] Prova por registro TXT em `_oxid.{host}`, lido por DNS sobre HTTPS
+- [x] `POST /v1/shorten` aceita `domain` e `alias`; `PATCH` e `DELETE /v1/urls/{code}` só para
+      link com nome
+- [x] Cache próprio, `n1:{host}/{alias}`, com 60 s de validade
+- [x] Limites: 5 domínios por conta, 40 caracteres no nome, 100 nomes reservados por domínio
+- [ ] Borda para domínio de terceiros: certificado e rota por host. Até lá a API está pronta,
+      e só responde por domínio que já aponta para ela
+
+🎯 Provo um domínio, crio um nome, mudo o destino e o clique seguinte já vai para o novo.
+🎯 Um domínio que mudou de dono não atende mais os nomes da conta antiga.
+
+**O nome muda de destino, o código não.** A decisão 2 do projeto depende de código ser
+imutável: por isso o cache dele não expira nem invalida. Nome é o contrário, e misturar os
+dois no mesmo formato de chave faria um código herdar a validade de um nome, ou um nome
+nunca atualizar. São prefixos separados, e nome sempre responde 302.
+
+**O id continua sendo a identidade.** Link com nome também ocupa uma linha de `short_codes`
+e tem o código gerado a partir do id. Dados, edição e remoção usam esse código, então
+trocar o destino não perde a contagem de cliques. Como a contagem passa a somar dois
+destinos, `url_changed_at` guarda quando ele mudou.
+
+**Único entre os verificados.** Um `UNIQUE` comum em `host` deixaria qualquer conta reservar
+um domínio que não é dela e trancar o dono de fora. O índice é parcial: várias contas podem
+pedir o mesmo host, e só uma tem a prova.
+
+**O domínio segue o registro, não a data em que foi provado.** Domínio é vendido, vence e
+muda de dono. Quando outra conta prova o mesmo host, a mesma resposta de DNS diz se o
+registro da anterior ainda está lá. Sumiu: a posse passa, na mesma transação. Continua
+publicado: fica com quem estava, porque os dois controlam o DNS e desempatar não é papel do
+serviço.
+
+**Nome desconhecido custa uma consulta por índice, sem cache negativo.** A decisão 3 protege
+o banco de quem varre código aleatório. Aqui a troca é outra: nome criado agora tem de
+funcionar agora, inclusive na outra réplica. A consulta só acontece quando o host não é o
+do serviço, e o caminho dos códigos gerados continua igual.
+
 ## SonarQube no CI (removido)
 
 Saiu em 22/12/2026, por decisão do dono do projeto. O portão de lint continua sendo o clippy

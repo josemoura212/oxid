@@ -226,6 +226,21 @@ curl -X POST http://127.0.0.1:3000/v1/domains/go.example.com/verify \
   -H "Authorization: Bearer $OXID_TOKEN"
 ```
 
+Depois, aponte o domínio para o serviço com um registro CNAME. Com as variáveis
+`APP_EDGE__*` definidas, a mesma chamada também cadastra o domínio na Cloudflare (custom
+hostnames), que emite o certificado, e as respostas trazem `live`: `false` até o registro
+aparecer e o certificado sair, `true` quando o domínio abre. Repita a chamada para
+conferir de novo. Sem essas variáveis, `live` não vem, e o certificado e a rota ficam por
+conta de quem hospeda o serviço.
+
+| Variável | O que é |
+|---|---|
+| `APP_EDGE__API_TOKEN` | token da Cloudflare com "SSL and Certificates: Edit" na zona |
+| `APP_EDGE__ZONE_ID` | a zona com o Cloudflare for SaaS ligado |
+| `APP_EDGE__ORIGIN` | host com proxy nessa zona que chega a este serviço, como `customers.example.com` |
+
+O serviço para de cadastrar ao chegar a 100 domínios, que é o incluído no plano.
+
 O domínio segue o registro TXT. Se ele mudar de dono, a conferência do novo dono
 passa o domínio para a conta dele assim que o registro anterior some, e os nomes da
 conta anterior param de funcionar em até um minuto.
@@ -255,7 +270,7 @@ com `302`, porque o destino pode mudar.
 | Chamada | Respostas |
 |---|---|
 | `POST /v1/domains` | `200`; `400` domínio ou nome reservado inválido, domínios demais; `401` |
-| `POST /v1/domains/{host}/verify` | `200`; `401`; `404`; `409` outra conta provou a posse e o registro dela continua publicado |
+| `POST /v1/domains/{host}/verify` | `200`; `401`; `404`; `409` outra conta provou a posse e o registro dela continua publicado; `503` não deu para cadastrar o domínio na Cloudflare |
 | `DELETE /v1/domains/{host}` | `204`; `401`; `404`; `409` ainda há links |
 | `POST /v1/shorten` com nome | `200`, o mesmo link se repetido; `400` só um entre `domain` e `alias`, nome ou URL inválidos; `401`; `404` domínio de outra conta ou não verificado; `409` nome em uso ou reservado (`v1` e `health` sempre são) |
 | `PATCH /v1/urls/{code}` | `200`; `400`; `401`; `404` não é um link com nome seu, ou o domínio dele não está mais verificado na sua conta |

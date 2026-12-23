@@ -1003,8 +1003,9 @@ Uma conta conecta um domínio, prova que é dela e cria links com o nome que qui
       link com nome
 - [x] Cache próprio, `n1:{host}/{alias}`, com 60 s de validade
 - [x] Limites: 5 domínios por conta, 40 caracteres no nome, 100 nomes reservados por domínio
-- [ ] Borda para domínio de terceiros: certificado e rota por host. Até lá a API está pronta,
-      e só responde por domínio que já aponta para ela
+- [x] A API cadastra o domínio provado na Cloudflare e o remove ao desconectar; `live` diz se
+      ele já abre. Teto de 100 no total, que é o incluído no plano
+- [ ] Borda para domínio de terceiros ligada em produção: certificado e rota por host
 
 🎯 Provo um domínio, crio um nome, mudo o destino e o clique seguinte já vai para o novo.
 🎯 Um domínio que mudou de dono não atende mais os nomes da conta antiga.

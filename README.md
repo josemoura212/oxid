@@ -68,7 +68,7 @@ crates/
 configuration/    base.yaml → <environment>.yaml → APP_* env vars
 migrations/       sqlx migrations
 infra/            Dockerfiles, compose, nginx, k8s manifests
-.github/          CI (every push and PR) and deploy (main only)
+.github/          CI (when a PR is ready) and deploy (main only)
 ```
 
 `oxid-shared` is where full-stack Rust pays off: request and response types live
@@ -377,7 +377,8 @@ That refreshes `.sqlx/`, which is committed so CI builds without a database
 Every push to `main` builds both images on a **native arm64 runner**, runs the
 migrations as a Kubernetes `Job`, and rolls out API then front end **by digest**
 — never by `latest`, which cannot tell you what is running nor what to roll back
-to. CI itself runs on every pull request.
+to. A push to a pull request only checks the formatting: the full CI runs once,
+when the pull request leaves draft, and has to pass before the merge.
 
 `infra/k8s/` holds manifests you can adapt: namespace, Postgres, Redis, API,
 front end, the migration `Job` and the RBAC the deploy uses. What is deliberately

@@ -502,6 +502,13 @@ do `logout` comum, **não engole falha** — quem clica está reagindo a um comp
 dizer "saiu" quando a revogação falhou seria a pior mentira. Namespace configurável no
 store para os testes ficarem isolados no Redis compartilhado.
 
+**Quem encerra as sessões agora é o Postgres (2026-12-22).** Cada conta tem um
+`session_epoch`, e cada sessão carrega o número com que nasceu. "Sair de todos" e a troca
+de senha somam um, e sessão com número antigo deixa de valer na consulta seguinte. O Redis
+é cache e pode despejar o índice reverso a qualquer momento, então ele ficou só para limpar
+as chaves mais cedo. Links de redefinição seguem um segundo número, o `password_epoch`, que
+só a troca de senha move: sair de todos não pode matar o caminho de volta do dono da conta.
+
 **CORS/CSRF era proteção emergente; virou proteção testada (2026-07-29).** Não há token
 CSRF nem `CorsLayer`, e isso é a postura segura, não uma lacuna: sem CORS é mesma-origem
 apenas, e as rotas de mutação exigem `Json<T>`, que um `<form>` cross-site não produz. O
@@ -964,9 +971,9 @@ regras de segurança de cada um também são diferentes.
 - [x] `POST /v1/reset-password` valida o token, valida a nova senha (mesmas regras do
       signup), re-hasheia e grava. Também **confirma o endereço de passagem**: ler a mensagem
       enviada para ele é a mesma prova que o link de confirmação pede
-- [x] **Ao trocar a senha, revoga todas as sessões** — é exatamente o `revoke_all` do índice
-      reverso que a Etapa 11 já construiu. Quem redefine senha geralmente perdeu o controle
-      da conta; deixar as sessões antigas vivas anularia o reset
+- [x] **Ao trocar a senha, revoga todas as sessões** e os outros links de redefinição, pelos
+      dois números da conta descritos na Etapa 11. Quem redefine senha geralmente perdeu o
+      controle da conta; deixar as sessões antigas vivas anularia o reset
 - [x] Rate limit próprio no `forgot-password`: cada chamada é um envio de e-mail (custo e
       e-mail bombing) e o Argon2 do reset é caro. Compartilhado com o `resend-verification`,
       em `rate_limit.email_*` — são as duas únicas rotas cujo custo cai em quem não fez o

@@ -19,15 +19,15 @@ use crate::{
 
 /// One import writes up to a hundred links, so it has a budget of its own.
 const IMPORT_BURST: u32 = 5;
-const IMPORT_REFILL: Duration = Duration::from_mins(1);
+const IMPORT_REFILL_SECONDS: u64 = 60;
 
 /// Every statistics read is a set of `ClickHouse` scans.
 const STATS_BURST: u32 = 30;
-const STATS_REFILL: Duration = Duration::from_secs(1);
+const STATS_REFILL_SECONDS: u64 = 1;
 
 /// Fails only on invalid rate-limit settings, which is a bootstrap problem, not
 /// a request one — hence `anyhow` rather than `AppError`.
-pub fn router(state: Arc<AppState>, rate_limit: RateLimitSettings) -> anyhow::Result<Router> {
+pub fn router(state: Arc<AppState>, limits: RateLimitSettings) -> anyhow::Result<Router> {
     // Not the library's extractors. `PeerIpKeyExtractor` sees only the proxy, one
     // bucket for everybody; `SmartIpKeyExtractor` takes the leftmost
     // X-Forwarded-For entry, which the caller writes. `ClientIp` counts
@@ -39,9 +39,9 @@ pub fn router(state: Arc<AppState>, rate_limit: RateLimitSettings) -> anyhow::Re
 
     // One limiter per call, each with its own task dropping the addresses whose
     // budget is full again: it keeps an entry for every address it has seen.
-    let limit = |period: Duration, burst: u32, routes: &'static str| -> anyhow::Result<_> {
+    let limit = |refill_seconds: u64, burst: u32, routes: &'static str| -> anyhow::Result<_> {
         let config = GovernorConfigBuilder::default()
-            .period(period)
+            .period(Duration::from_secs(refill_seconds))
             .burst_size(burst)
             .key_extractor(client)
             .use_headers()
@@ -55,11 +55,7 @@ pub fn router(state: Arc<AppState>, rate_limit: RateLimitSettings) -> anyhow::Re
         Ok(GovernorLayer::new(Arc::new(config)))
     };
 
-    let shorten_limit = limit(
-        Duration::from_secs(rate_limit.shorten_per_second),
-        rate_limit.shorten_burst,
-        "shortening",
-    )?;
+    let shorten_limit = limit(limits.shorten_per_second, limits.shorten_burst, "shorten")?;
 
     // A second, tighter limiter for the routes where one request is expensive.
     // Separate from the write limit on purpose: sharing would let a burst of
@@ -67,24 +63,16 @@ pub fn router(state: Arc<AppState>, rate_limit: RateLimitSettings) -> anyhow::Re
     //
     // Covers the routes that spend an Argon2 verification or take a credential —
     // login spends it even when the e-mail does not exist.
-    let expensive_limit = limit(
-        Duration::from_secs(rate_limit.login_per_second),
-        rate_limit.login_burst,
-        "the expensive routes",
-    )?;
+    let expensive_limit = limit(limits.login_per_second, limits.login_burst, "login")?;
 
     // Tighter than either of the above, because these are the only routes whose
     // cost lands on someone who did not make the request: each call puts a message
     // in a stranger's inbox and spends provider quota. Unlimited, "resend" and
     // "forgot my password" are a mail-bombing tool aimed at any address.
-    let email_limit = limit(
-        Duration::from_secs(rate_limit.email_per_second),
-        rate_limit.email_burst,
-        "the email routes",
-    )?;
+    let email_limit = limit(limits.email_per_second, limits.email_burst, "e-mail")?;
 
-    let import_limit = limit(IMPORT_REFILL, IMPORT_BURST, "the import route")?;
-    let stats_limit = limit(STATS_REFILL, STATS_BURST, "the statistics routes")?;
+    let import_limit = limit(IMPORT_REFILL_SECONDS, IMPORT_BURST, "import")?;
+    let stats_limit = limit(STATS_REFILL_SECONDS, STATS_BURST, "statistics")?;
 
     Ok(Router::new()
         .route("/health", get(health::health))

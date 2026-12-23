@@ -70,7 +70,7 @@ crates/
 configuration/    base.yaml → <ambiente>.yaml → variáveis APP_*
 migrations/       migrations do sqlx
 infra/            Dockerfiles, compose, nginx, manifests do k8s
-.github/          CI (todo push e PR) e deploy (só na main)
+.github/          CI (quando a PR fica pronta) e deploy (só na main)
 ```
 
 O `oxid-shared` é onde Rust full-stack se paga: os tipos de request e response
@@ -381,7 +381,8 @@ Isso atualiza o `.sqlx/`, que é versionado para o CI compilar sem banco
 Todo push na `main` builda as duas imagens num **runner arm64 nativo**, roda as
 migrations como `Job` do Kubernetes e faz o rollout da API e depois do front
 **por digest** — nunca por `latest`, que não diz o que está rodando nem para onde
-voltar. O CI roda em todo pull request.
+voltar. Um push numa PR só confere a formatação: o CI completo roda uma vez,
+quando a PR sai do rascunho, e precisa passar antes do merge.
 
 Em `infra/k8s/` estão os manifests que dá para adaptar: namespace, Postgres,
 Redis, API, front, o `Job` de migração e o RBAC que o deploy usa. O que

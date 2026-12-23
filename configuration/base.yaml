@@ -38,9 +38,7 @@ cache:
 rate_limit:
   # Per client address. `*_per_second` is not a rate: it is how many seconds it
   # takes to give one request back, and `*_burst` is how many can be spent at
-  # once. The redirect is never limited: it is the path the cache absorbs and the
-  # one stages 9-10 push to 11k req/s — throttling it would punish the traffic
-  # the system exists to serve.
+  # once. The redirect is never limited.
   shorten_per_second: 5
   shorten_burst: 20
   # Much tighter than writing, because the cost is CPU rather than a row: every

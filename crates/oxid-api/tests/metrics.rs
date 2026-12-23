@@ -58,7 +58,6 @@ fn render_after_request(
     handle.render()
 }
 
-/// The method is free text in HTTP, so only the known ones become label values.
 #[test]
 fn an_unknown_method_is_labelled_other() {
     let (recorder, handle) = local_recorder();

@@ -246,7 +246,6 @@ async fn status_of(app: &Router, path: &str, cookie: &str) -> StatusCode {
     send(app, "GET", path, cookie, &json!({})).await.status()
 }
 
-/// Creates the account, confirmed straight in the row, and signs in.
 async fn sign_up(app: &Router, pool: &PgPool) -> String {
     let credentials = json!({ "email": EMAIL, "password": PASSWORD });
     let response = send(app, "POST", "/v1/signup", "", &credentials).await;
@@ -362,8 +361,8 @@ async fn signing_out_everywhere_ends_a_session_missing_from_the_index(pool: PgPo
     }
 }
 
-/// A login that verified the old password can store its session after the change
-/// has finished. The key is written here exactly as that login would write it.
+/// The key is written by hand, as a login that verified the old password would
+/// store it after the change.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_login_overtaken_by_a_password_change_gets_no_session(pool: PgPool) {
     let app = app(&pool).await;
@@ -399,8 +398,6 @@ async fn a_session_carries_its_epoch_only_once_there_is_one(pool: PgPool) {
     assert_eq!(status_of(&app, "/v1/me", &after).await, StatusCode::OK);
 }
 
-/// `/v1/session` accepts anonymous callers, so it is the one that could answer
-/// "signed out" about a session nobody managed to check.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_session_that_cannot_be_checked_is_unavailable(pool: PgPool) {
     let app = app(&pool).await;
@@ -433,7 +430,6 @@ async fn a_password_change_does_not_depend_on_the_session_store(pool: PgPool) {
     );
 }
 
-/// Waits until some query of this database is stuck behind a lock.
 async fn wait_for_a_blocked_query(pool: &PgPool) {
     for _ in 0..100 {
         let blocked = sqlx::query_scalar!(

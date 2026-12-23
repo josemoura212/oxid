@@ -44,16 +44,6 @@ pub const RESET_TTL_HOURS: u64 = RESET_TTL_SECONDS / 3600;
 const MAILS_PER_WINDOW: u64 = 5;
 const MAIL_WINDOW_SECONDS: u64 = 60 * 60;
 
-/// An address folded one character at a time, as `citext` compares it.
-/// `str::to_lowercase` treats a final sigma and a dotted I differently, and each
-/// difference would be a second allowance for one account.
-fn folded(email: &str) -> String {
-    email
-        .chars()
-        .filter_map(|c| c.to_lowercase().next())
-        .collect()
-}
-
 /// What a token is for.
 ///
 /// Part of the key, so a confirmation token can never be spent as a reset. They
@@ -121,10 +111,14 @@ impl OneTimeTokens {
     /// Counted per flow because a signup with a taken address mails its owner no
     /// link. On a shared count, repeating it would use up the messages that carry one.
     ///
+    /// `address` has to come folded by the database ([`crate::repo::folded_email`]).
+    /// Folding more than it does would let a look-alike address spend somebody
+    /// else's allowance, and folding less would give one account several.
+    ///
     /// Keyed by a digest, so the store never holds who asked for mail.
-    pub async fn claim_message(&self, flow: &str, email: &str) -> Result<bool, TokenError> {
+    pub async fn claim_message(&self, flow: &str, address: &str) -> Result<bool, TokenError> {
         let mut conn = self.conn.clone().ok_or(TokenError::Unavailable)?;
-        let key = format!("{}:mail:{flow}:{}", self.namespace, digest(&folded(email)));
+        let key = format!("{}:mail:{flow}:{}", self.namespace, digest(address));
 
         // The key is born with its lifetime, in the same transaction that counts.
         // An `INCR` followed by a separate `EXPIRE` can be cut in between, and the
@@ -214,15 +208,4 @@ pub enum TokenError {
 
     #[error("the operating system random source failed: {0}")]
     Random(#[from] getrandom::Error),
-}
-
-#[cfg(test)]
-mod tests {
-    use super::folded;
-
-    #[test]
-    fn spellings_of_one_address_share_an_allowance() {
-        assert_eq!(folded("Ana@İNFO.example"), "ana@info.example");
-        assert_eq!(folded("ΟΔΟΣ@example.com"), "οδοσ@example.com");
-    }
 }

@@ -8,7 +8,7 @@
 
 mod support;
 
-use std::{sync::Arc, time::Duration};
+use std::{num::NonZeroUsize, sync::Arc, time::Duration};
 
 use axum::{
     Router,
@@ -68,6 +68,7 @@ async fn app_with(pool: &PgPool, sessions: ConnectionManager, tokens: Connection
         site_url: BASE_URL.to_owned(),
         require_confirmation: true,
         base_url: BASE_URL.to_owned(),
+        proxy_hops: NonZeroUsize::MIN,
         clicks: ClickSink::disabled(),
         clicks_tx: ClickTx::disabled(),
         hasher: Hasher::new(4, Duration::from_secs(5), Decoy::generate().unwrap()),
@@ -373,6 +374,19 @@ async fn reset_links_coexist_until_one_is_used(pool: PgPool) {
     assert_eq!(spend_reset(&app, other).await, StatusCode::BAD_REQUEST);
 }
 
+#[sqlx::test(migrations = "../../migrations")]
+async fn signing_out_everywhere_leaves_a_reset_link_working(pool: PgPool) {
+    let app = app(&pool).await;
+    let cookie = sign_up(&app, &pool).await;
+    let links = request_reset(&app, &pool).await;
+
+    let response = send(&app, "POST", "/v1/logout-all", &cookie, &json!({})).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    let link = links.first().unwrap();
+    assert_eq!(spend_reset(&app, link).await, StatusCode::NO_CONTENT);
+}
+
 /// The previous release stores the bare user id.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_reset_link_from_the_previous_release_still_works(pool: PgPool) {
@@ -518,6 +532,32 @@ async fn each_flow_mails_an_address_five_times_an_hour(pool: PgPool) {
 
     assert_eq!(ask("/v1/signup", "other@example.com").await, StatusCode::OK);
     assert_eq!(logs.messages_to("other@example.com").await, 1);
+}
+
+/// Locales disagree on the Kelvin sign: some fold it to `k`, others keep it apart.
+#[sqlx::test(migrations = "../../migrations")]
+async fn an_allowance_covers_what_the_database_calls_one_address(pool: PgPool) {
+    const ADDRESS: &str = "kim@example.com";
+    const LOOKALIKE: &str = "\u{212a}im@example.com";
+    let app = app(&pool).await;
+
+    for email in [ADDRESS, LOOKALIKE] {
+        let body = json!({ "email": email });
+        let response = send(&app, "POST", "/v1/forgot-password", "", &body).await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    }
+
+    let one_address = sqlx::query_scalar!(
+        r#"SELECT $1::text::citext = $2::text::citext AS "same!""#,
+        ADDRESS,
+        LOOKALIKE
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let pattern = format!("{}:mail:*", namespace(&pool).await);
+    let counters: Vec<String> = redis().await.keys(pattern).await.unwrap();
+    assert_eq!(counters.len(), if one_address { 1 } else { 2 });
 }
 
 #[sqlx::test(migrations = "../../migrations")]

@@ -200,7 +200,8 @@ pub struct Account {
     /// As stored, which is where links are mailed: the typed spelling only has to
     /// compare equal under `citext`.
     pub email: String,
-    pub session_epoch: i32,
+    /// What a reset link issued now has to carry.
+    pub password_epoch: i32,
     pub email_verified_at: Option<DateTime<Utc>>,
 }
 
@@ -208,7 +209,7 @@ pub async fn find_account(pool: &PgPool, email: &str) -> Result<Option<Account>,
     sqlx::query_as!(
         Account,
         r#"
-        SELECT id AS user_id, email AS "email!: String", session_epoch, email_verified_at
+        SELECT id AS user_id, email AS "email!: String", password_epoch, email_verified_at
         FROM users
         WHERE email = $1::text::citext
         "#,
@@ -240,9 +241,23 @@ pub async fn mark_email_verified(pool: &PgPool, user_id: i64) -> Result<bool, sq
     Ok(updated.is_some())
 }
 
-/// The account's current epoch, or `None` when the account is gone.
+/// An address the way `citext` compares it, which depends on the database's locale.
+pub async fn folded_email(pool: &PgPool, email: &str) -> Result<String, sqlx::Error> {
+    sqlx::query_scalar!(r#"SELECT lower($1::text) AS "folded!""#, email)
+        .fetch_one(pool)
+        .await
+}
+
+/// The epoch sessions are checked against, or `None` when the account is gone.
 pub async fn session_epoch(pool: &PgPool, user_id: i64) -> Result<Option<i32>, sqlx::Error> {
     sqlx::query_scalar!("SELECT session_epoch FROM users WHERE id = $1", user_id)
+        .fetch_optional(pool)
+        .await
+}
+
+/// The epoch reset links are checked against, or `None` when the account is gone.
+pub async fn password_epoch(pool: &PgPool, user_id: i64) -> Result<Option<i32>, sqlx::Error> {
+    sqlx::query_scalar!("SELECT password_epoch FROM users WHERE id = $1", user_id)
         .fetch_optional(pool)
         .await
 }
@@ -260,8 +275,8 @@ pub async fn bump_session_epoch(pool: &PgPool, user_id: i64) -> Result<(), sqlx:
 }
 
 /// Replaces the password hash, ends every session and deletes every API token,
-/// returning how many tokens there were. `None` when the account is no longer at
-/// `epoch`, in which case nothing changes.
+/// returning how many tokens there were. `None` when the account's password is no
+/// longer at `epoch`, in which case nothing changes.
 ///
 /// One transaction, so a new password never leaves an old credential behind. The
 /// `UPDATE` has to come first: it takes the row lock [`create_token`] waits on, and
@@ -284,8 +299,9 @@ pub async fn update_password(
         UPDATE users
         SET password_hash = $3,
             session_epoch = session_epoch + 1,
+            password_epoch = password_epoch + 1,
             email_verified_at = COALESCE(email_verified_at, now())
-        WHERE id = $1 AND session_epoch = $2
+        WHERE id = $1 AND password_epoch = $2
         "#,
         user_id,
         epoch,

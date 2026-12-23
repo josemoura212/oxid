@@ -154,15 +154,17 @@ fn spent(
     }
 }
 
-/// [`spent`] for a reset link, which also dies once the account's epoch moves:
-/// another link was used, or every device was signed out.
+/// [`spent`] for a reset link, which also dies once the password has changed through
+/// another one.
 async fn live_reset(
     state: &AppState,
     outcome: Result<Option<Holder>, TokenError>,
 ) -> Result<Holder, AppError> {
     let holder = spent(outcome, "reset")?;
 
-    if is_current(state, holder).await? {
+    let current = repo::password_epoch(&state.db_pool, holder.user_id).await;
+
+    if is_current(holder, current)? {
         Ok(holder)
     } else {
         Err(AppError::InvalidToken)
@@ -198,9 +200,10 @@ async fn within_mail_limit(
     flow: &'static str,
     email: &str,
 ) -> Result<bool, AppError> {
+    let address = repo::folded_email(&state.db_pool, email).await?;
     let within = state
         .tokens
-        .claim_message(flow, email)
+        .claim_message(flow, &address)
         .await
         .map_err(|err| {
             tracing::error!(%err, flow, "could not count a message against its address");
@@ -412,9 +415,10 @@ pub(super) async fn resend_verification(
         && let Some(token) = issue(
             &state,
             Purpose::Verify,
+            // Not tied to an epoch: it proves an address and opens nothing.
             Holder {
                 user_id: account.user_id,
-                epoch: account.session_epoch,
+                epoch: 0,
             },
         )
         .await
@@ -456,7 +460,7 @@ pub(super) async fn forgot_password(
             Purpose::Reset,
             Holder {
                 user_id: account.user_id,
-                epoch: account.session_epoch,
+                epoch: account.password_epoch,
             },
         )
         .await

@@ -27,9 +27,9 @@ pub(crate) fn random_hex<const N: usize>() -> Result<String, getrandom::Error> {
 
 /// Who a stored credential was issued to, and under which epoch of the account.
 ///
-/// `users.session_epoch` moves when the password changes and on "sign out
-/// everywhere", so a credential carrying an older value is dead wherever it is
-/// still stored.
+/// A session carries `users.session_epoch` and a reset link `users.password_epoch`.
+/// The number moves when the credential has to end, so one carrying an older value
+/// is dead wherever it is still stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Holder {
     pub user_id: i64,
@@ -58,16 +58,19 @@ impl Holder {
     }
 }
 
-/// Whether the account is still at the epoch the credential was issued under.
+/// Whether `current`, just read from the account, is still the epoch the credential
+/// was issued under.
 ///
 /// A database failure is an error, never an answer: reading it as "no" signs
 /// people out, and reading it as "yes" revives revoked credentials.
-pub(crate) async fn is_current(state: &AppState, holder: Holder) -> Result<bool, AppError> {
-    repo::session_epoch(&state.db_pool, holder.user_id)
-        .await
+pub(crate) fn is_current(
+    holder: Holder,
+    current: Result<Option<i32>, sqlx::Error>,
+) -> Result<bool, AppError> {
+    current
         .map(|epoch| epoch == Some(holder.epoch))
         .map_err(|err| {
-            tracing::error!(%err, user_id = holder.user_id, "could not check the session epoch");
+            tracing::error!(%err, user_id = holder.user_id, "could not check a credential's epoch");
             AppError::Unavailable
         })
 }
@@ -168,7 +171,9 @@ async fn resolve_cookie(parts: &Parts, state: &Arc<AppState>) -> Result<Option<H
         return Ok(None);
     };
 
-    Ok(is_current(state, holder).await?.then_some(holder))
+    let current = repo::session_epoch(&state.db_pool, holder.user_id).await;
+
+    Ok(is_current(holder, current)?.then_some(holder))
 }
 
 /// Resolves an `Authorization: Bearer` token to its owner.

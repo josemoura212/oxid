@@ -263,8 +263,8 @@ fn event(code_id: i64, when: DateTime<Utc>, visitor: u64) -> ClickEvent {
 /// This replaces the fixed sleeps this file used to carry. ClickHouse
 /// acknowledges an insert before the rows are necessarily queryable, so the tests
 /// guessed an interval and hoped — 500 ms, chosen because it worked on a laptop.
-/// Under CI, where coverage instrumentation slows everything down, the guess was
-/// wrong often enough to fail the build on code it was not testing.
+/// On a slower machine the guess was wrong often enough to fail the build on code
+/// it was not testing.
 ///
 /// Polling moves the determinism from the timing to the outcome: a fast machine
 /// returns on the first read, a slow one takes a few more, and only a genuine

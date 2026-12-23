@@ -258,7 +258,7 @@ com `302`, porque o destino pode mudar.
 | `POST /v1/domains/{host}/verify` | `200`; `401`; `404`; `409` outra conta provou a posse e o registro dela continua publicado |
 | `DELETE /v1/domains/{host}` | `204`; `401`; `404`; `409` ainda há links |
 | `POST /v1/shorten` com nome | `200`, o mesmo link se repetido; `400` só um entre `domain` e `alias`, nome ou URL inválidos; `401`; `404` domínio de outra conta ou não verificado; `409` nome em uso ou reservado (`v1` e `health` sempre são) |
-| `PATCH /v1/urls/{code}` | `200`; `400`; `401`; `404` não é um link com nome seu |
+| `PATCH /v1/urls/{code}` | `200`; `400`; `401`; `404` não é um link com nome seu, ou o domínio dele não está mais verificado na sua conta |
 | `DELETE /v1/urls/{code}` | `204`; `401`; `404` não é um link com nome seu |
 | `GET https://<domínio>/<nome>` | `302`; `404`; `503` com `Retry-After` quando o banco está fora |
 

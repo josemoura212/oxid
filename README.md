@@ -255,7 +255,7 @@ with `302`, because its destination can change.
 | `POST /v1/domains/{host}/verify` | `200`; `401`; `404`; `409` another account proved it and its record is still published |
 | `DELETE /v1/domains/{host}` | `204`; `401`; `404`; `409` it still has links |
 | `POST /v1/shorten` with a name | `200`, same link if repeated; `400` only one of `domain` and `alias`, invalid name or URL; `401`; `404` domain not yours or not verified; `409` name taken or reserved (`v1` and `health` always are) |
-| `PATCH /v1/urls/{code}` | `200`; `400`; `401`; `404` not a named link of yours |
+| `PATCH /v1/urls/{code}` | `200`; `400`; `401`; `404` not a named link of yours, or its domain is no longer verified for your account |
 | `DELETE /v1/urls/{code}` | `204`; `401`; `404` not a named link of yours |
 | `GET https://<domain>/<name>` | `302`; `404`; `503` with `Retry-After` when the database is out |
 

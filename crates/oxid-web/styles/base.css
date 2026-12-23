@@ -167,7 +167,6 @@ select {
 
 .account-trigger__label,
 .account-dropdown__email,
-.entry__code,
 .entry__dest,
 .rank-item__label {
   overflow: hidden;
@@ -243,6 +242,11 @@ select {
   padding: 0;
   font-size: 0.9375rem;
   font-weight: 600;
+}
+
+/* A legend sits outside the flex flow, so the gap never reaches it. */
+.field-group > .field__label {
+  margin-bottom: 0.4375rem;
 }
 
 .input,

@@ -17,6 +17,7 @@
 
 .entry__short {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   max-width: 100%;
   min-height: 2.75rem;
@@ -41,8 +42,8 @@
 }
 
 .entry__code {
-  flex: none;
-  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-family: var(--font-mono);
   font-size: 0.9375rem;
   font-weight: 600;

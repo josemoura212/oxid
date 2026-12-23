@@ -1143,6 +1143,10 @@ vezes mais. Otimizar só essa dependência derrubou o tempo dos testes sem mexer
 informa o nome que o ruleset espera. O obrigatório é o `ci passed`, que lê o resultado dos outros
 e roda sempre, porque o GitHub conta check obrigatório pulado como aprovado.
 
+**O CI completo roda uma vez.** Um push no PR roda só o `fmt`. O resto espera o clique em *Ready for
+review* ou *Enable auto-merge*. Num push comum o último job sai com outro nome, porque o `ci passed`
+só pode existir quando tudo rodou.
+
 **Versão do compilador fixa.** Com `stable` flutuante, um lint novo do clippy quebra o CI no dia
 em que sai. Agora a versão vem do `rust-toolchain.toml` e sobe em commit próprio.
 

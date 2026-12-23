@@ -14,8 +14,9 @@ the rest: [running it](README.md#running-it) and [the checks](README.md#developm
 
 ## Before sending
 
-CI runs the commands in [Development](README.md#development), only for the parts the pull request touches, and the merge
-waits for the check named `ci passed`. It also runs cargo-deny, which does not block the merge:
+A push runs only the format check. Mark the pull request as ready for review, or enable auto-merge, and CI runs the
+commands in [Development](README.md#development) for the parts it touches. The merge waits for the check named
+`ci passed`. cargo-deny runs along with them and does not block the merge:
 
 ```bash
 cargo deny check advisories licenses sources

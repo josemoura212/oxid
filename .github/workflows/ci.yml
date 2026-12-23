@@ -1,9 +1,17 @@
 name: CI
 
 on:
+  # A push to a pull request only gets the format check. Everything else runs once,
+  # on either of the two clicks that say it is done: Ready for review or Enable
+  # auto-merge. While auto-merge is on, a push runs it all again, because the merge
+  # waits for the newest commit.
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, auto_merge_enabled]
+  # Pull requests read the caches written on main, and only these files change what
+  # is in them.
   push:
     branches: [main]
-  pull_request:
+    paths: [Cargo.lock, rust-toolchain.toml, .github/workflows/ci.yml]
   # New advisories land without any change to the code.
   schedule:
     - cron: "17 6 * * 1"
@@ -28,28 +36,30 @@ concurrency:
 jobs:
   changes:
     name: what changed
-    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       pull-requests: read
     outputs:
+      full: ${{ steps.files.outputs.full }}
+      fmt: ${{ steps.files.outputs.fmt }}
       api: ${{ steps.files.outputs.api }}
       web: ${{ steps.files.outputs.web }}
       extension: ${{ steps.files.outputs.extension }}
       images: ${{ steps.files.outputs.images }}
+      deny: ${{ steps.files.outputs.deny }}
 
     steps:
       - id: files
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
+          FULL: ${{ github.event.action == 'ready_for_review' || github.event.pull_request.auto_merge != null }}
         run: |
-          # main runs everything: it writes the caches that pull requests read.
-          if [ -z "$PR" ]; then
-            printf '%s=true\n' api web extension images >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
+          case "$GITHUB_EVENT_NAME" in
+            schedule) echo deny=true >> "$GITHUB_OUTPUT"; exit 0 ;;
+            push) printf '%s=true\n' api web extension >> "$GITHUB_OUTPUT"; exit 0 ;;
+          esac
 
           files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" \
             --jq '.[] | .filename, (.previous_filename // empty)')
@@ -58,6 +68,10 @@ jobs:
           ci='\.github/workflows/ci\.yml$'
           rust="$ci|Cargo\.|\.cargo/|clippy\.toml$|rust-toolchain\.toml$|crates/oxid-shared/"
           {
+            echo "full=$FULL"
+            echo "fmt=$(touches "$rust|crates/")"
+            if [ "$FULL" != true ]; then exit 0; fi
+            echo "deny=$(touches "$ci|Cargo\.lock$|deny\.toml$")"
             echo "api=$(touches "$rust|crates/oxid-api/|migrations/|\.sqlx/|configuration/")"
             echo "web=$(touches "$rust|crates/oxid-web/")"
             echo "extension=$(touches "$ci|extension/")"
@@ -67,7 +81,7 @@ jobs:
   fmt:
     name: fmt
     needs: changes
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.web == 'true'
+    if: needs.changes.outputs.fmt == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -292,6 +306,8 @@ jobs:
   # pull request that has nothing to do with it.
   deny:
     name: cargo deny
+    needs: changes
+    if: needs.changes.outputs.deny == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -306,11 +322,13 @@ jobs:
   # nothing they cover changed, and a skipped matrix never reports the names the
   # ruleset would be waiting for.
   passed:
-    name: ci passed
+    # Under another name on a push that only formatted: the required one may only
+    # exist where everything ran, or the merge would open without the tests.
+    name: ${{ needs.changes.outputs.full == 'true' && 'ci passed' || 'quick check' }}
     needs: [changes, fmt, clippy-api, clippy-web, tests, extension, images]
     # `always()` and not `!cancelled()`: GitHub counts a skipped required check as
     # a pass, so a cancelled run would open the merge.
-    if: always() && github.event_name != 'schedule'
+    if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

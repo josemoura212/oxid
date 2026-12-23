@@ -26,9 +26,9 @@ data:
   APP_CACHE__HOST: "redis.oxid.svc.cluster.local"
   APP_CACHE__PORT: "6379"
   # Analytics on in production. The password is a Secret, wired as an env on the
-  # Deployment below; everything else is plain config. If ClickHouse is down the
-  # sink degrades to disabled and the redirect keeps serving — analytics is never
-  # on the hot path.
+  # Deployment below; everything else is plain config. If ClickHouse is down
+  # clicks are dropped until it answers and the redirect keeps serving —
+  # analytics is never on the hot path.
   APP_ANALYTICS__BACKEND: "clickhouse"
   APP_ANALYTICS__CLICKHOUSE__HOST: "clickhouse.oxid.svc.cluster.local"
   APP_ANALYTICS__CLICKHOUSE__PORT: "8123"

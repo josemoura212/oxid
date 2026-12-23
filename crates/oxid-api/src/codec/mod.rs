@@ -15,9 +15,14 @@ pub fn shortcode(id: u64) -> Option<String> {
     obfuscate(id).map(|x| format!("{:0>width$}", encode(x), width = SHORTCODE_LEN))
 }
 
-/// Read pipeline: shortcode -> database id. Leading zeros from the padding do
-/// not change the decoded value, so it round-trips with [`shortcode`].
+/// Read pipeline: shortcode -> database id. Only the form [`shortcode`] emits is
+/// accepted: leading zeros do not change the decoded value, so any other length
+/// would give one link any number of addresses and cache entries.
 pub fn resolve(code: &str) -> Option<u64> {
+    if code.len() != SHORTCODE_LEN {
+        return None;
+    }
+
     decode(code).and_then(deobfuscate)
 }
 
@@ -90,6 +95,16 @@ mod tests {
                  {matching} of 7 positions match"
             );
         }
+    }
+
+    #[test]
+    fn resolve_accepts_only_the_canonical_form() {
+        let code = shortcode(1).expect("id inside the domain");
+
+        assert_eq!(resolve(&format!("0{code}")), None);
+        assert_eq!(resolve("0"), None);
+        assert_eq!(resolve("000000"), None);
+        assert_eq!(resolve("0000000"), Some(0));
     }
 
     #[test]

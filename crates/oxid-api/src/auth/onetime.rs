@@ -13,7 +13,7 @@
 
 use redis::{AsyncCommands, aio::ConnectionManager};
 
-use super::random_hex;
+use super::{Holder, random_hex, token::digest};
 
 const DEFAULT_NAMESPACE: &str = "oxid";
 
@@ -39,6 +39,10 @@ pub const RESET_TTL_SECONDS: u64 = 2 * 60 * 60;
 
 /// The e-mail copy quotes this, so it is derived rather than written twice.
 pub const RESET_TTL_HOURS: u64 = RESET_TTL_SECONDS / 3600;
+
+/// Messages each e-mail flow may send one address per window.
+const MAILS_PER_WINDOW: u64 = 5;
+const MAIL_WINDOW_SECONDS: u64 = 60 * 60;
 
 /// What a token is for.
 ///
@@ -96,24 +100,51 @@ impl OneTimeTokens {
         }
     }
 
-    /// `{ns}:ot:{purpose}:{token}` — the token, mapped to its user.
+    /// `{ns}:ot:{purpose}:{token}` — the token, mapped to its [`Holder`].
     fn token_key(&self, purpose: Purpose, token: &str) -> String {
         format!("{}:ot:{}:{token}", self.namespace, purpose.as_str())
     }
 
-    /// `{ns}:otu:{purpose}:{user_id}` — the newest token a user holds for this
-    /// purpose, so issuing another can retire it.
-    fn user_key(&self, purpose: Purpose, user_id: i64) -> String {
-        format!("{}:otu:{}:{user_id}", self.namespace, purpose.as_str())
+    /// Counts one message of `flow` against an address. `false` once that flow has
+    /// had its share of the window.
+    ///
+    /// Counted per flow because a signup with a taken address mails its owner no
+    /// link. On a shared count, repeating it would use up the messages that carry one.
+    ///
+    /// `address` has to come folded by the database ([`crate::repo::folded_email`]).
+    /// Folding more than it does would let a look-alike address spend somebody
+    /// else's allowance, and folding less would give one account several.
+    ///
+    /// Keyed by a digest, so the store never holds who asked for mail.
+    pub async fn claim_message(&self, flow: &str, address: &str) -> Result<bool, TokenError> {
+        let mut conn = self.conn.clone().ok_or(TokenError::Unavailable)?;
+        let key = format!("{}:mail:{flow}:{}", self.namespace, digest(address));
+
+        // The key is born with its lifetime, in the same transaction that counts.
+        // An `INCR` followed by a separate `EXPIRE` can be cut in between, and the
+        // address would never be mailed again.
+        let (count,): (u64,) = redis::pipe()
+            .atomic()
+            .cmd("SET")
+            .arg(&key)
+            .arg(0)
+            .arg("EX")
+            .arg(MAIL_WINDOW_SECONDS)
+            .arg("NX")
+            .ignore()
+            .incr(&key, 1)
+            .query_async(&mut conn)
+            .await?;
+
+        Ok(count <= MAILS_PER_WINDOW)
     }
 
-    /// Issues a token, retiring whatever the user held for the same purpose.
+    /// Issues a token. The ones already issued stay valid.
     ///
-    /// **Retiring the previous one is a security property, not tidiness.** Asking
-    /// for three reset links should leave one that works, not three. Otherwise
-    /// every request widens the window, and a link forwarded or logged an hour
-    /// ago stays live alongside the one just requested.
-    pub async fn issue(&self, purpose: Purpose, user_id: i64) -> Result<String, TokenError> {
+    /// Asking takes nothing but an address, so retiring the previous link here
+    /// would let anyone keep somebody else's from ever working. Reset links retire
+    /// each other through the epoch instead, once one of them is used.
+    pub async fn issue(&self, purpose: Purpose, holder: Holder) -> Result<String, TokenError> {
         let mut conn = self.conn.clone().ok_or(TokenError::Unavailable)?;
 
         let token = random_hex::<TOKEN_BYTES>()?;
@@ -121,44 +152,10 @@ impl OneTimeTokens {
         let _: () = conn
             .set_ex(
                 self.token_key(purpose, &token),
-                user_id,
+                holder.encode(),
                 purpose.ttl_seconds(),
             )
             .await?;
-
-        // **`SET ... GET` in one command, not `GET` then `SET`.** Read and write
-        // as two round trips, two concurrent issues both read the same pointer,
-        // both overwrite it, and both delete the same stale token — leaving two
-        // *new* tokens live, one of which no future issue will ever retire
-        // because the pointer only remembers the other. A double-clicked "send it
-        // again" was enough. Redis serialises the single command, so exactly one
-        // caller gets the outgoing value back.
-        let previous: Option<String> = redis::cmd("SET")
-            .arg(self.user_key(purpose, user_id))
-            .arg(&token)
-            .arg("EX")
-            .arg(purpose.ttl_seconds())
-            .arg("GET")
-            .query_async(&mut conn)
-            .await?;
-
-        if let Some(stale) = previous {
-            // Best effort: the new token is already live and usable, and a stale
-            // one that survives this expires on its own. Failing the whole issue
-            // here would turn a cleanup problem into "you cannot reset at all".
-            //
-            // Logged rather than dropped, because the doc above calls retiring the
-            // previous token a security property — and a security property that
-            // fails without a trace is a hope. If this warns, someone is holding
-            // two live reset links for the rest of the TTL.
-            if let Err(err) = conn.del::<_, ()>(self.token_key(purpose, &stale)).await {
-                tracing::warn!(
-                    %err,
-                    purpose = purpose.as_str(),
-                    "the previous one-time token survived and is still valid"
-                );
-            }
-        }
 
         Ok(token)
     }
@@ -177,12 +174,11 @@ impl OneTimeTokens {
     /// find out". Collapsing them — which this did, by returning a bare `Option`
     /// — told someone holding a perfectly good link that it had expired, and sent
     /// them to ask for another that the same broken Redis could not issue either.
-    pub async fn peek(&self, purpose: Purpose, token: &str) -> Result<Option<i64>, TokenError> {
+    pub async fn peek(&self, purpose: Purpose, token: &str) -> Result<Option<Holder>, TokenError> {
         let mut conn = self.conn.clone().ok_or(TokenError::Unavailable)?;
 
-        Ok(conn
-            .get::<_, Option<i64>>(self.token_key(purpose, token))
-            .await?)
+        let stored: Option<String> = conn.get(self.token_key(purpose, token)).await?;
+        Ok(stored.as_deref().and_then(Holder::decode))
     }
 
     /// Spends a token. The second caller gets `Ok(None)`.
@@ -190,28 +186,15 @@ impl OneTimeTokens {
     /// `GETDEL` rather than `GET` then `DEL`: two clicks arriving together would
     /// both read the same value and both proceed, which is exactly the race a
     /// single-use token exists to prevent.
-    pub async fn consume(&self, purpose: Purpose, token: &str) -> Result<Option<i64>, TokenError> {
+    pub async fn consume(
+        &self,
+        purpose: Purpose,
+        token: &str,
+    ) -> Result<Option<Holder>, TokenError> {
         let mut conn = self.conn.clone().ok_or(TokenError::Unavailable)?;
 
-        let Some(user_id) = conn
-            .get_del::<_, Option<i64>>(self.token_key(purpose, token))
-            .await?
-        else {
-            return Ok(None);
-        };
-
-        // The pointer is now dangling. Left behind, the next issue would try to
-        // delete a token key that is already gone — harmless, but it would also
-        // mean a stale pointer outliving its token for the whole TTL.
-        if let Err(err) = conn.del::<_, ()>(self.user_key(purpose, user_id)).await {
-            tracing::warn!(
-                %err,
-                purpose = purpose.as_str(),
-                "spent token left a dangling pointer"
-            );
-        }
-
-        Ok(Some(user_id))
+        let stored: Option<String> = conn.get_del(self.token_key(purpose, token)).await?;
+        Ok(stored.as_deref().and_then(Holder::decode))
     }
 }
 

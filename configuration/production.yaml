@@ -5,6 +5,8 @@
 application:
   host: 0.0.0.0
   base_url: https://oxid.uk
+  # The CDN and the edge proxy.
+  proxy_hops: 2
 
 database:
   require_ssl: true

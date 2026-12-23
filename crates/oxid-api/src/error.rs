@@ -60,7 +60,7 @@ pub enum AppError {
     #[error("this name already points somewhere else on this domain")]
     AliasTaken,
 
-    #[error("this domain is already connected to another account")]
+    #[error("another account proved this domain and its TXT record is still published")]
     DomainTaken,
 
     #[error("this domain still has links: remove them first")]
@@ -75,6 +75,13 @@ pub enum AppError {
     /// saying so beats queueing until something times out.
     #[error("no capacity to process credentials right now")]
     Overloaded,
+
+    /// A store the answer depends on did not respond.
+    ///
+    /// Neither "signed out" nor "signed in" would be true, so the caller is told
+    /// to try again. Whoever returns this logs the cause.
+    #[error("a required store did not respond")]
+    Unavailable,
 
     #[error(transparent)]
     Database(#[from] sqlx::Error),
@@ -98,7 +105,7 @@ impl AppError {
             Self::EmailTaken | Self::AliasTaken | Self::DomainTaken | Self::DomainInUse => {
                 StatusCode::CONFLICT
             }
-            Self::Overloaded => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Overloaded | Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
             Self::Database(err) if is_check_violation(err) => StatusCode::BAD_REQUEST,
             // 503, so a caller can tell "the link does not exist" from "nobody
             // could look it up".
@@ -130,6 +137,7 @@ impl AppError {
             Self::DomainTaken => "https://oxid.uk/problems/domain-taken",
             Self::DomainInUse => "https://oxid.uk/problems/domain-in-use",
             Self::Overloaded => "https://oxid.uk/problems/overloaded",
+            Self::Unavailable => "https://oxid.uk/problems/unavailable",
             Self::InvalidInput(_) => "https://oxid.uk/problems/invalid-input",
             Self::Database(err) if is_check_violation(err) => {
                 "https://oxid.uk/problems/url-too-long"
@@ -157,6 +165,7 @@ impl AppError {
             Self::DomainTaken => "Domain already connected",
             Self::DomainInUse => "Domain in use",
             Self::Overloaded => "Temporarily overloaded",
+            Self::Unavailable => "Temporarily unavailable",
             Self::InvalidInput(_) => "Invalid input",
             Self::Database(err) if is_check_violation(err) => "URL too long",
             Self::Database(err) if is_unreachable(err) => "Temporarily unavailable",
@@ -181,7 +190,7 @@ impl AppError {
             Self::InvalidToken => {
                 "this link has expired or was already used — ask for a new one".to_owned()
             }
-            Self::Overloaded => "try again in a moment".to_owned(),
+            Self::Overloaded | Self::Unavailable => "try again in a moment".to_owned(),
             // Both spellings of the same failure quote `MAX_URL_LEN`, so the
             // number in the message cannot drift away from the number enforced.
             Self::UrlTooLong | Self::AliasTaken | Self::DomainTaken | Self::DomainInUse => {

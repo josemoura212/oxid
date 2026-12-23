@@ -11,7 +11,7 @@ use argon2::{
     Algorithm, Argon2, Params, PasswordHasher, PasswordVerifier, Version,
     password_hash::phc::PasswordHash,
 };
-use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::random_hex;
 use crate::error::AppError;
@@ -127,8 +127,12 @@ impl Hasher {
     /// Bounded on purpose. Waiting indefinitely would trade a saturated CPU for
     /// an unbounded queue, which fails later and less legibly — and every caller
     /// in it is holding a connection.
-    async fn slot(&self) -> Result<SemaphorePermit<'_>, AppError> {
-        match tokio::time::timeout(self.wait, self.slots.acquire()).await {
+    ///
+    /// The permit is owned so it can move into the blocking closure. A client that
+    /// disconnects drops the handler's future but not the hash already running, and
+    /// a permit held by the future would free the slot while the CPU is still busy.
+    async fn slot(&self) -> Result<OwnedSemaphorePermit, AppError> {
+        match tokio::time::timeout(self.wait, Arc::clone(&self.slots).acquire_owned()).await {
             Ok(Ok(permit)) => Ok(permit),
             // The semaphore is never closed, so this arm is unreachable in
             // practice — reported as overload rather than pretending otherwise.
@@ -137,19 +141,25 @@ impl Hasher {
     }
 
     pub async fn hash(&self, password: String) -> Result<String, AppError> {
-        let _permit = self.slot().await?;
+        let permit = self.slot().await?;
 
-        tokio::task::spawn_blocking(move || hash(&password))
-            .await
-            .map_err(|_| AppError::Internal("password hashing failed"))?
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            hash(&password)
+        })
+        .await
+        .map_err(|_| AppError::Internal("password hashing failed"))?
     }
 
     pub async fn verify(&self, password: String, stored: String) -> Result<bool, AppError> {
-        let _permit = self.slot().await?;
+        let permit = self.slot().await?;
 
-        tokio::task::spawn_blocking(move || verify(&password, &stored))
-            .await
-            .map_err(|_| AppError::Internal("password verification failed"))
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            verify(&password, &stored)
+        })
+        .await
+        .map_err(|_| AppError::Internal("password verification failed"))
     }
 
     /// Burns what a real verification burns, and always fails.
@@ -217,5 +227,38 @@ mod tests {
                 .await
                 .is_ok()
         );
+    }
+
+    /// The single blocking thread is held by a gate, so the hash is certain to be
+    /// unfinished when its future is dropped.
+    #[test]
+    fn a_dropped_request_keeps_its_slot_until_the_hash_ends() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+
+        runtime.block_on(async {
+            let hasher = Hasher::new(1, Duration::from_secs(5), Decoy::generate().unwrap());
+            let (open_gate, gate) = std::sync::mpsc::channel::<()>();
+            let blocked = tokio::task::spawn_blocking(move || gate.recv());
+
+            let request = hasher.hash("a password long enough".to_owned());
+            assert!(
+                tokio::time::timeout(Duration::from_millis(10), request)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(
+                hasher.slots.available_permits(),
+                0,
+                "the slot was freed while the hash was still pending"
+            );
+
+            open_gate.send(()).unwrap();
+            blocked.await.unwrap().unwrap();
+            assert!(hasher.slot().await.is_ok(), "the slot must come back");
+        });
     }
 }

@@ -1,6 +1,7 @@
 use std::{
     env,
     net::{IpAddr, SocketAddr},
+    num::NonZeroUsize,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -147,6 +148,10 @@ pub struct ApplicationSettings {
     /// and cache behaviour to the internet. A second listener is reachable from
     /// inside the cluster and nowhere else.
     pub metrics_port: u16,
+    /// How many proxies in front of the service append to `X-Forwarded-For`.
+    /// The client's address is that many entries from the right: too high lets a
+    /// caller choose it, too low makes every client look like a proxy.
+    pub proxy_hops: NonZeroUsize,
 }
 
 impl ApplicationSettings {
@@ -284,7 +289,7 @@ impl ClickHouseSettings {
     }
 }
 
-/// Limits on the two routes that cost something to abuse.
+/// Limits on the routes that cost something to abuse.
 ///
 /// The redirect is deliberately unlimited: it is the path the cache absorbs, the
 /// one stages 9 and 10 push to 11k req/s, and throttling it would punish exactly
@@ -292,9 +297,10 @@ impl ClickHouseSettings {
 /// an Argon2 verification.
 #[derive(Debug, Clone, Copy, Deserialize)]
 pub struct RateLimitSettings {
-    /// Sustained rate, per client key.
+    /// Seconds until one request is given back to a client — not requests per
+    /// second, and the same goes for the other `*_per_second` fields.
     pub shorten_per_second: u64,
-    /// How much a client may exceed the sustained rate before being throttled.
+    /// How many requests a client can spend at once.
     pub shorten_burst: u32,
 
     /// Login is limited far harder than writing, and not because of rows.
@@ -426,9 +432,13 @@ impl Invalid {
 /// Checked because `site_url` ends up inside every confirmation link. Empty or
 /// scheme-less, the link is unclickable and the failure surfaces in somebody
 /// else's inbox — the slowest possible place to learn about a typo.
-fn check_url(problems: &mut Vec<String>, name: &str, value: &str) {
+fn check_url(problems: &mut Vec<String>, environment: Environment, name: &str, value: &str) {
     if value.trim().is_empty() {
         problems.push(format!("{name} is empty"));
+    } else if environment == Environment::Production && !value.starts_with("https://") {
+        problems.push(format!(
+            "{name} must start with https:// in production, got {value:?}"
+        ));
     } else if !value.starts_with("http://") && !value.starts_with("https://") {
         problems.push(format!(
             "{name} must start with http:// or https://, got {value:?}"
@@ -455,8 +465,6 @@ pub enum Tradeoff {
     /// An account works the moment it is created, so signup followed by login
     /// tells a free address from a registered one.
     EnumerationOpen,
-    /// Confirmation and reset links go to the log instead of to anybody.
-    NobodyReceivesMail,
 }
 
 impl Tradeoff {
@@ -464,9 +472,6 @@ impl Tradeoff {
         match self {
             Self::EnumerationOpen => {
                 "email confirmation is OFF: an account works the moment it is created, so                  signup followed by login tells a free address from a registered one. Account                  enumeration is open while this stays off."
-            }
-            Self::NobodyReceivesMail => {
-                "the mailer is OFF: confirmation and password-reset links are written to this                  log instead of being sent, and nobody receives them."
             }
         }
     }
@@ -483,32 +488,35 @@ impl Settings {
     pub fn validate(&self, environment: Environment) -> Result<(), Invalid> {
         let mut problems = Vec::new();
 
-        // **Confirmation required with no provider is a dead end — in production.**
-        // Accounts get created that nobody can confirm, and nobody can sign in.
+        // **A disabled mailer is refused in production.** It writes confirmation
+        // and reset links to the log, so nobody receives them and whoever reads
+        // the log holds them.
         //
         // Not an error on a laptop, and that exception is not laziness: the
         // disabled mailer logs the whole message, link included, precisely so the
         // flow stays completable by hand without a provider account. On a
         // developer's terminal that is a working path; in a cluster nobody reads
         // pod logs to activate their own account.
-        if environment == Environment::Production
-            && self.email.require_confirmation
-            && self.email.backend == EmailBackend::Off
-        {
+        if environment == Environment::Production && self.email.backend == EmailBackend::Off {
             problems.push(
-                "email.require_confirmation is on but email.backend is off: accounts would be \
-                 created that nobody can confirm, and nobody could sign in. Select a provider, \
-                 or turn confirmation off."
+                "email.backend is off: confirmation and reset links would be written to the log, \
+                 so nobody can confirm an account or reset a password. Select a provider."
                     .to_owned(),
             );
         }
 
         check_url(
             &mut problems,
+            environment,
             "application.base_url",
             &self.application.base_url,
         );
-        check_url(&mut problems, "email.site_url", &self.email.site_url);
+        check_url(
+            &mut problems,
+            environment,
+            "email.site_url",
+            &self.email.site_url,
+        );
 
         match self.email.backend {
             EmailBackend::Off => {}
@@ -576,16 +584,12 @@ impl Settings {
             found.push(Tradeoff::EnumerationOpen);
         }
 
-        if self.email.backend == EmailBackend::Off {
-            found.push(Tradeoff::NobodyReceivesMail);
-        }
-
         found
     }
 
     /// Says them out loud at boot.
     ///
-    /// Not a refusal: both are legitimate somewhere. What they cannot be is
+    /// Not a refusal: it is legitimate somewhere. What it cannot be is
     /// silent — a production deploy that stopped requiring confirmation should
     /// say so in the first ten lines of its log rather than be discovered from a
     /// support message.
@@ -768,6 +772,17 @@ mod tests {
             .map_or_default(|invalid| invalid.problems().to_vec())
     }
 
+    /// The number of proxies decides which `X-Forwarded-For` entry is the client:
+    /// the CDN and the edge proxy in production, a single hop elsewhere.
+    #[test]
+    fn production_counts_two_proxies_and_a_laptop_one() {
+        let production = assemble("production", &CLUSTER_ENV).expect("must load");
+        let local = assemble("local", &[]).expect("must load");
+
+        assert_eq!(production.application.proxy_hops.get(), 2);
+        assert_eq!(local.application.proxy_hops.get(), 1);
+    }
+
     /// What actually ships has to pass. If this fails, the validator is wrong
     /// rather than the configuration.
     #[test]
@@ -872,6 +887,24 @@ mod tests {
         );
     }
 
+    /// The session cookie is only `Secure` over https, and the links in the
+    /// messages carry credentials.
+    #[test]
+    fn production_refuses_plain_http() {
+        let settings = production_with(&[
+            ("application.base_url", "http://oxid.uk"),
+            ("email.site_url", "http://oxid.uk"),
+        ]);
+        let found = problems(&settings, super::Environment::Production);
+
+        for field in ["application.base_url", "email.site_url"] {
+            assert!(
+                found.iter().any(|p| p.contains(field)),
+                "{field} was accepted over http: {found:?}"
+            );
+        }
+    }
+
     /// One boot should cost one round of fixes, not one fix per boot.
     #[test]
     fn every_problem_is_reported_at_once() {
@@ -901,18 +934,6 @@ mod tests {
         assert!(printed.contains("email.site_url"), "{printed}");
         assert!(printed.contains("email.resend.from"), "{printed}");
         assert!(printed.contains("cannot be used"), "{printed}");
-    }
-
-    /// Each trade-off says something different and says something at all. An empty
-    /// or duplicated message is a warning that scrolls past unread.
-    #[test]
-    fn each_tradeoff_reads_differently() {
-        let enumeration = super::Tradeoff::EnumerationOpen.message();
-        let silent = super::Tradeoff::NobodyReceivesMail.message();
-
-        assert_ne!(enumeration, "");
-        assert_ne!(silent, "");
-        assert_ne!(enumeration, silent);
     }
 
     /// The cluster's own config map, read from the manifest rather than modelled.
@@ -1017,7 +1038,7 @@ mod tests {
         assert!(flagged.is_empty(), "{flagged:?}");
     }
 
-    /// The two things a production deploy can give up, each named once.
+    /// What a production deploy can give up, named once.
     #[test]
     fn production_names_what_it_gave_up() {
         let mut overrides: Vec<(&str, &str)> = CLUSTER_ENV.into_iter().collect();
@@ -1032,16 +1053,19 @@ mod tests {
         );
     }
 
+    /// Turning confirmation off does not make a disabled mailer usable: reset
+    /// links still have nowhere to go but the log.
     #[test]
-    fn a_production_deploy_that_sends_nothing_says_so() {
-        let mut overrides: Vec<(&str, &str)> = CLUSTER_ENV.into_iter().collect();
-        overrides.push(("email.backend", "off"));
+    fn production_refuses_a_disabled_mailer() {
+        let settings = production_with(&[
+            ("email.backend", "off"),
+            ("email.require_confirmation", "false"),
+        ]);
+        let found = problems(&settings, super::Environment::Production);
 
-        let settings = assemble("production", &overrides).expect("must load");
-
-        assert_eq!(
-            settings.tradeoffs(super::Environment::Production),
-            vec![super::Tradeoff::NobodyReceivesMail]
+        assert!(
+            found.iter().any(|p| p.contains("email.backend")),
+            "a production deploy without a mailer was accepted: {found:?}"
         );
     }
 

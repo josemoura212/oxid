@@ -6,6 +6,7 @@
 #![allow(clippy::unwrap_used)]
 
 use std::{
+    num::NonZeroUsize,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -58,6 +59,7 @@ fn app(pool: PgPool, cache: Cache, records: Vec<String>) -> Router {
         dns: Dns::Fixed(records),
         require_confirmation: true,
         base_url: BASE_URL.to_owned(),
+        proxy_hops: NonZeroUsize::MIN,
         clicks: ClickSink::disabled(),
         clicks_tx: ClickTx::disabled(),
         hasher: Hasher::new(1, Duration::from_secs(5), Decoy::generate().unwrap()),

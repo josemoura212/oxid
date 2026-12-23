@@ -772,8 +772,6 @@ mod tests {
             .map_or_default(|invalid| invalid.problems().to_vec())
     }
 
-    /// The number of proxies decides which `X-Forwarded-For` entry is the client:
-    /// the CDN and the edge proxy in production, a single hop elsewhere.
     #[test]
     fn production_counts_two_proxies_and_a_laptop_one() {
         let production = assemble("production", &CLUSTER_ENV).expect("must load");
@@ -887,8 +885,6 @@ mod tests {
         );
     }
 
-    /// The session cookie is only `Secure` over https, and the links in the
-    /// messages carry credentials.
     #[test]
     fn production_refuses_plain_http() {
         let settings = production_with(&[
@@ -1038,7 +1034,6 @@ mod tests {
         assert!(flagged.is_empty(), "{flagged:?}");
     }
 
-    /// What a production deploy can give up, named once.
     #[test]
     fn production_names_what_it_gave_up() {
         let mut overrides: Vec<(&str, &str)> = CLUSTER_ENV.into_iter().collect();
@@ -1053,8 +1048,6 @@ mod tests {
         );
     }
 
-    /// Turning confirmation off does not make a disabled mailer usable: reset
-    /// links still have nowhere to go but the log.
     #[test]
     fn production_refuses_a_disabled_mailer() {
         let settings = production_with(&[

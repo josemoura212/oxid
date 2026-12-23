@@ -109,10 +109,29 @@ features = [
 ]
 version = "0.9.1"
 
+[profile.dev]
+debug = "line-tables-only"
+split-debuginfo = "unpacked"
+
+# Slow on purpose, and unoptimized it is slower still: the login tests spend
+# most of their time here.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
 [profile.release]
-lto = "fat"
+# Fat LTO relinks the whole dependency tree on every change to the API.
+lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+# The front end is a download before it is a program, so it is built for size.
+[profile.web]
+inherits = "release"
+lto = "fat"
+opt-level = "z"
 
 [workspace.lints.rust]
 warnings = "deny"

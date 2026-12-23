@@ -25,11 +25,14 @@ RUN mkdir -p crates/oxid-api/src/bin crates/oxid-shared/src crates/oxid-web/src 
     && touch crates/oxid-api/src/lib.rs crates/oxid-shared/src/lib.rs \
     && echo 'fn main() {}' > crates/oxid-web/src/main.rs \
     && cargo build --locked --release -p oxid-api --bins \
-    && rm -rf crates/*/src
+    && rm -rf crates/oxid-api/src crates/oxid-shared/src
 
 COPY .sqlx .sqlx
 COPY migrations migrations
-COPY crates crates
+# Not the whole `crates`: the front end keeps the stub from above, so a change
+# to the site does not rebuild the API.
+COPY crates/oxid-shared crates/oxid-shared
+COPY crates/oxid-api crates/oxid-api
 
 # Touch every source, not just the entry points: cargo decides what to rebuild by
 # mtime, and COPY preserves the timestamps from the build context. Miss one crate

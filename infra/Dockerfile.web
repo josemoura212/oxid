@@ -30,8 +30,25 @@ RUN tar -xzf /tmp/tools/trunk.tar.gz -C /usr/local/bin trunk \
 
 WORKDIR /build
 
+# Dependencies in their own layer, as in the API image. Profile and target have
+# to be the ones trunk builds with below, or it compiles all of them again.
 COPY Cargo.toml Cargo.lock ./
-COPY crates crates
+COPY crates/oxid-api/Cargo.toml crates/oxid-api/
+COPY crates/oxid-shared/Cargo.toml crates/oxid-shared/
+COPY crates/oxid-web/Cargo.toml crates/oxid-web/
+RUN mkdir -p crates/oxid-api/src/bin crates/oxid-shared/src crates/oxid-web/src \
+    && echo 'fn main() {}' > crates/oxid-api/src/main.rs \
+    && echo 'fn main() {}' > crates/oxid-api/src/bin/migrate.rs \
+    && touch crates/oxid-api/src/lib.rs crates/oxid-shared/src/lib.rs \
+    && echo 'fn main() {}' > crates/oxid-web/src/main.rs \
+    && cargo build --locked --profile web --target wasm32-unknown-unknown -p oxid-web \
+    && rm -rf crates/oxid-shared/src crates/oxid-web/src
+
+COPY crates/oxid-shared crates/oxid-shared
+COPY crates/oxid-web crates/oxid-web
+# cargo compares mtimes, and COPY keeps the ones from the build context: without
+# this it links the stubs.
+RUN find crates -name '*.rs' -exec touch {} +
 
 WORKDIR /build/crates/oxid-web
 

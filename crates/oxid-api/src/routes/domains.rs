@@ -23,6 +23,8 @@ const TOKEN_BYTES: usize = 16;
 /// Longest name DNS can carry.
 const MAX_HOST_LEN: usize = 253;
 
+const TXT_PREFIX: &str = "oxid-verify=";
+
 /// The host part of a configured or received address: no scheme, no port.
 pub(super) fn host_of(address: &str) -> &str {
     let host = address.split_once("://").map_or(address, |(_, rest)| rest);
@@ -81,7 +83,7 @@ fn txt_name(host: &str) -> String {
 }
 
 fn txt_value(token: &str) -> String {
-    format!("oxid-verify={token}")
+    format!("{TXT_PREFIX}{token}")
 }
 
 pub(super) async fn connect(
@@ -140,22 +142,24 @@ pub(super) async fn verify(
         return Ok(Json(summary(domain)));
     }
 
-    let published = state
+    let records = state
         .dns
-        .has_txt(
-            &txt_name(&domain.host),
-            &txt_value(&domain.verification_token),
-        )
+        .txt(&txt_name(&domain.host))
         .await
         .unwrap_or_else(|err| {
             tracing::warn!(%err, host = domain.host, "could not read the TXT record");
-            false
+            Vec::new()
         });
-    if !published {
+    let published: Vec<String> = records
+        .iter()
+        .filter_map(|record| record.strip_prefix(TXT_PREFIX))
+        .map(str::to_owned)
+        .collect();
+    if !published.contains(&domain.verification_token) {
         return Ok(Json(summary(domain)));
     }
 
-    let verified_at: DateTime<Utc> = repo::verify_domain(&state.db_pool, domain.id)
+    let verified_at: DateTime<Utc> = repo::verify_domain(&state.db_pool, &domain, &published)
         .await
         .map_err(|err| {
             if is_unique_violation(&err) {

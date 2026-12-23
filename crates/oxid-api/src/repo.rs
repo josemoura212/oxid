@@ -525,19 +525,48 @@ pub async fn find_domain(
     .await
 }
 
-/// Fails with a unique violation when another account already proved this host.
-pub async fn verify_domain(pool: &PgPool, id: i64) -> Result<DateTime<Utc>, sqlx::Error> {
-    sqlx::query_scalar!(
+/// Marks a domain as proved. `published` is every token its TXT records carry now.
+///
+/// Domains change hands: an account that proved this host earlier loses it once its
+/// own token is no longer published, and its names stop answering. While both
+/// tokens are there the earlier one keeps the host, and this fails with a unique
+/// violation.
+pub async fn verify_domain(
+    pool: &PgPool,
+    domain: &Domain,
+    published: &[String],
+) -> Result<DateTime<Utc>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+
+    sqlx::query!(
+        r#"
+        UPDATE domains
+        SET verified_at = NULL
+        WHERE host = $1 AND id <> $2 AND verified_at IS NOT NULL
+          AND verification_token <> ALL ($3)
+        "#,
+        domain.host,
+        domain.id,
+        published
+    )
+    .execute(&mut *tx)
+    .await?;
+
+    let verified_at = sqlx::query_scalar!(
         r#"
         UPDATE domains
         SET verified_at = COALESCE(verified_at, now())
         WHERE id = $1
         RETURNING verified_at AS "verified_at!"
         "#,
-        id
+        domain.id
     )
-    .fetch_one(pool)
-    .await
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    Ok(verified_at)
 }
 
 /// Fails with a foreign key violation while the domain still has links.

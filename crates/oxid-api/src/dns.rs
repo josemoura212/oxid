@@ -29,9 +29,10 @@ struct Record {
 }
 
 impl Dns {
-    /// `name` goes into the URL as is, so it has to be a validated host name.
-    pub async fn has_txt(&self, name: &str, value: &str) -> Result<bool, reqwest::Error> {
-        let records = match self {
+    /// Every TXT record under `name`, which goes into the URL as is and so has to be
+    /// a validated host name.
+    pub async fn txt(&self, name: &str) -> Result<Vec<String>, reqwest::Error> {
+        let records: Vec<String> = match self {
             Self::Fixed(records) => records.clone(),
             Self::Https(http) => http
                 .get(format!("{RESOLVER}?name={name}&type=TXT"))
@@ -48,7 +49,8 @@ impl Dns {
         };
 
         Ok(records
-            .iter()
-            .any(|record| record.trim_matches('"') == value))
+            .into_iter()
+            .map(|record| record.trim_matches('"').to_owned())
+            .collect())
     }
 }

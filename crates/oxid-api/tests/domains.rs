@@ -180,16 +180,20 @@ async fn verify(app: &Router, secret: &str, host: &str) -> Response {
     call(app, Method::POST, &uri, Some(secret), None).await
 }
 
-/// A router whose DNS publishes this domain's record, quoted as a resolver
-/// returns it.
-fn publishing(pool: &PgPool, domain: &DomainSummary) -> Router {
-    let record = format!("\"{}\"", domain.txt_value);
-    app(pool.clone(), Cache::disabled(), vec![record])
+/// A router whose DNS publishes the records of these domains, quoted as a resolver
+/// returns them.
+fn publishing(pool: &PgPool, domains: &[&DomainSummary]) -> Router {
+    let records = domains
+        .iter()
+        .map(|domain| format!("\"{}\"", domain.txt_value))
+        .collect();
+    app(pool.clone(), Cache::disabled(), records)
 }
 
 async fn prove(pool: &PgPool, secret: &str, host: &str) {
     let domain = connect(&plain_app(pool), secret, host, &[]).await;
-    let proved: DomainSummary = read(verify(&publishing(pool, &domain), secret, host).await).await;
+    let dns = publishing(pool, &[&domain]);
+    let proved: DomainSummary = read(verify(&dns, secret, host).await).await;
     assert!(proved.verified_at.is_some());
 }
 
@@ -246,7 +250,8 @@ async fn a_domain_is_verified_only_once_its_record_is_published(pool: PgPool) {
     let pending = create(&silent, Some(&owner), URL, HOST, "launch").await;
     assert_eq!(pending.status(), StatusCode::NOT_FOUND);
 
-    let proved: DomainSummary = read(verify(&publishing(&pool, &domain), &owner, HOST).await).await;
+    let dns = publishing(&pool, &[&domain]);
+    let proved: DomainSummary = read(verify(&dns, &owner, HOST).await).await;
     assert!(proved.verified_at.is_some());
 }
 
@@ -451,17 +456,35 @@ async fn a_host_goes_to_whoever_proves_it(pool: PgPool) {
     let app = plain_app(&pool);
     let claimed = connect(&app, &first, HOST, &[]).await;
     let proven = connect(&app, &second, HOST, &[]).await;
-    let dns = publishing(&pool, &proven);
+    let dns = publishing(&pool, &[&proven]);
 
     let unproven: DomainSummary = read(verify(&dns, &first, HOST).await).await;
     assert_eq!(unproven.verified_at, None);
     let verified: DomainSummary = read(verify(&dns, &second, HOST).await).await;
     assert!(verified.verified_at.is_some());
 
-    let late = verify(&publishing(&pool, &claimed), &first, HOST).await;
+    let late = verify(&publishing(&pool, &[&claimed, &proven]), &first, HOST).await;
     assert_eq!(late.status(), StatusCode::CONFLICT);
     let refused = create(&app, Some(&first), URL, HOST, "launch").await;
     assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_domain_that_changed_hands_leaves_the_old_account(pool: PgPool) {
+    let seller = account(&pool, "ana@example.com").await;
+    let buyer = account(&pool, "bruno@example.com").await;
+    prove(&pool, &seller, HOST).await;
+    let app = plain_app(&pool);
+    named(&app, &seller, URL, HOST, "launch").await;
+
+    prove(&pool, &buyer, HOST).await;
+
+    let old_name = visit(&app, HOST, "launch").await;
+    assert_eq!(old_name.status(), StatusCode::NOT_FOUND);
+    let refused = create(&app, Some(&seller), URL, HOST, "sale").await;
+    assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+    named(&app, &buyer, OTHER_URL, HOST, "launch").await;
+    assert_redirects(&visit(&app, HOST, "launch").await, OTHER_URL);
 }
 
 #[sqlx::test(migrations = "../../migrations")]

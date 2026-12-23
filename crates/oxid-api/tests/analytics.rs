@@ -303,7 +303,7 @@ async fn await_clicks(sink: &ClickSink, code_id: i64, range: DateRange, expected
     // because the arithmetic lint is denied in tests too, and `Instant` addition
     // can overflow in principle.
     let started = std::time::Instant::now();
-    let budget = std::time::Duration::from_secs(20);
+    let budget = Duration::from_secs(20);
 
     loop {
         let summary = sink.summary(&[code_id], range).await.unwrap();
@@ -312,7 +312,7 @@ async fn await_clicks(sink: &ClickSink, code_id: i64, range: DateRange, expected
             return summary;
         }
 
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
@@ -684,11 +684,7 @@ fn app(pool: PgPool, clicks: ClickSink) -> axum::Router {
         proxy_hops: NonZeroUsize::MIN,
         clicks,
         clicks_tx: ClickTx::disabled(),
-        hasher: Hasher::new(
-            1,
-            std::time::Duration::from_secs(5),
-            Decoy::generate().unwrap(),
-        ),
+        hasher: Hasher::new(1, Duration::from_secs(5), Decoy::generate().unwrap()),
         secure_cookies: true,
         session_ttl_seconds: 3600,
     });

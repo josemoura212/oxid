@@ -130,8 +130,8 @@ fn event(code_id: i64, when: DateTime<Utc>, visitor: u64) -> ClickEvent {
 /// This replaces the fixed sleeps this file used to carry. ClickHouse
 /// acknowledges an insert before the rows are necessarily queryable, so the tests
 /// guessed an interval and hoped — 500 ms, chosen because it worked on a laptop.
-/// Under CI, where coverage instrumentation slows everything down, the guess was
-/// wrong often enough to fail the build on code it was not testing.
+/// On a slower machine the guess was wrong often enough to fail the build on code
+/// it was not testing.
 ///
 /// Polling moves the determinism from the timing to the outcome: a fast machine
 /// returns on the first read, a slow one takes a few more, and only a genuine
@@ -173,7 +173,7 @@ async fn disabled_records_nothing_and_summarizes_empty() {
 
     assert_eq!(summary.total, 0);
     assert_eq!(summary.unique, 0);
-    assert!(summary.series.is_empty());
+    assert!(summary.series.is_empty(), "{:?}", summary.series);
 }
 
 #[tokio::test]
@@ -291,7 +291,7 @@ async fn overview_of_no_codes_is_empty() {
     let range = window();
     let groups = sink.overview(&[], range).await.unwrap();
 
-    assert!(groups.is_empty());
+    assert!(groups.is_empty(), "{groups:?}");
 }
 
 #[tokio::test]
@@ -471,5 +471,5 @@ async fn a_disabled_sink_returns_an_empty_breakdown() {
         .unwrap();
 
     assert_eq!(breakdown.bots, 0);
-    assert!(breakdown.countries.is_empty());
+    assert!(breakdown.countries.is_empty(), "{breakdown:?}");
 }

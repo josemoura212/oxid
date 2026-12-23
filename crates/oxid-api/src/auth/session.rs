@@ -6,8 +6,9 @@
 //! a lie. The cost is a Redis round trip on authenticated routes — which the
 //! redirect path, the one that matters for load, never pays.
 
-use argon2::password_hash::rand_core::{OsRng, RngCore};
 use redis::{AsyncCommands, aio::ConnectionManager};
+
+use super::random_hex;
 
 /// Default key namespace. Tests pass their own so a shared Redis stays isolated
 /// per run — session ids are random and never collide, but the per-user index
@@ -73,9 +74,7 @@ impl SessionStore {
     pub async fn create(&self, user_id: i64) -> Result<String, SessionError> {
         let mut conn = self.conn.clone().ok_or(SessionError::Unavailable)?;
 
-        let mut bytes = [0u8; ID_BYTES];
-        OsRng.fill_bytes(&mut bytes);
-        let id = hex::encode(bytes);
+        let id = random_hex::<ID_BYTES>()?;
 
         // The TTL is the session lifetime. Sliding it on every request would
         // mean a write on every authenticated call, and an idle tab that never
@@ -170,4 +169,7 @@ pub enum SessionError {
 
     #[error(transparent)]
     Redis(#[from] redis::RedisError),
+
+    #[error("the operating system random source failed: {0}")]
+    Random(#[from] getrandom::Error),
 }

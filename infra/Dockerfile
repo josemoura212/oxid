@@ -3,7 +3,7 @@
 # Two stages so the toolchain never reaches the runtime: the builder is ~2 GB and
 # carries the CVEs of a full Rust install; the final image ships one static binary.
 
-FROM rust:1.97-bookworm AS builder
+FROM rust:1.100-trixie AS builder
 
 WORKDIR /build
 
@@ -24,23 +24,26 @@ RUN mkdir -p crates/oxid-api/src/bin crates/oxid-shared/src crates/oxid-web/src 
     && echo 'fn main() {}' > crates/oxid-api/src/bin/migrate.rs \
     && touch crates/oxid-api/src/lib.rs crates/oxid-shared/src/lib.rs \
     && echo 'fn main() {}' > crates/oxid-web/src/main.rs \
-    && cargo build --release -p oxid-api --bins \
-    && rm -rf crates/*/src
+    && cargo build --locked --release -p oxid-api --bins \
+    && rm -rf crates/oxid-api/src crates/oxid-shared/src
 
 COPY .sqlx .sqlx
 COPY migrations migrations
-COPY crates crates
+# Not the whole `crates`: the front end keeps the stub from above, so a change
+# to the site does not rebuild the API.
+COPY crates/oxid-shared crates/oxid-shared
+COPY crates/oxid-api crates/oxid-api
 
 # Touch every source, not just the entry points: cargo decides what to rebuild by
 # mtime, and COPY preserves the timestamps from the build context. Miss one crate
 # and it silently links the empty stub compiled in the layer above — which shows
 # up as "no `ShortenResponse` in the root", not as a cache problem.
 RUN find crates -name '*.rs' -exec touch {} + \
-    && cargo build --release -p oxid-api --bins
+    && cargo build --locked --release -p oxid-api --bins
 
 # ---
 
-FROM debian:bookworm-slim
+FROM debian:trixie-slim
 
 # ca-certificates is required for rustls to validate TLS to Postgres.
 RUN apt-get update \

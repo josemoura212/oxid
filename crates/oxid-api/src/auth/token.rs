@@ -16,8 +16,9 @@
 //! The table still stores only the digest, so a database read hands nobody
 //! something they can replay.
 
-use argon2::password_hash::rand_core::{OsRng, RngCore};
 use sha2::{Digest, Sha256};
+
+use super::random_hex;
 
 /// Bytes of randomness behind a token. 32 is 256 bits — past any brute force
 /// worth modelling, and the same width the session id uses.
@@ -50,14 +51,11 @@ pub struct Minted {
 /// to show it once. That is not ceremony: it is what makes storing only a digest
 /// meaningful. A token the server could reproduce is a token the server could
 /// leak.
-pub fn mint() -> Minted {
-    let mut bytes = [0u8; TOKEN_BYTES];
-    OsRng.fill_bytes(&mut bytes);
-
-    let secret = format!("{TOKEN_PREFIX}{}", hex::encode(bytes));
+pub fn mint() -> Result<Minted, getrandom::Error> {
+    let secret = format!("{TOKEN_PREFIX}{}", random_hex::<TOKEN_BYTES>()?);
     let hash = digest(&secret);
 
-    Minted { secret, hash }
+    Ok(Minted { secret, hash })
 }
 
 /// The lookup key for a presented token.
@@ -97,7 +95,7 @@ mod tests {
 
     #[test]
     fn a_minted_token_carries_the_prefix_and_hashes_to_its_digest() {
-        let minted = mint();
+        let minted = mint().unwrap();
 
         assert!(minted.secret.starts_with(TOKEN_PREFIX));
         assert_eq!(digest(&minted.secret), minted.hash);
@@ -111,8 +109,8 @@ mod tests {
     /// digest can be a lookup key.
     #[test]
     fn two_tokens_are_never_the_same() {
-        let a = mint();
-        let b = mint();
+        let a = mint().unwrap();
+        let b = mint().unwrap();
 
         assert_ne!(a.secret, b.secret);
         assert_ne!(a.hash, b.hash);
@@ -123,7 +121,7 @@ mod tests {
     /// make the column self-verifying.
     #[test]
     fn the_digest_is_not_the_secret() {
-        let minted = mint();
+        let minted = mint().unwrap();
 
         assert_ne!(minted.hash, minted.secret);
         assert_ne!(digest(&minted.hash), minted.hash);
@@ -131,7 +129,7 @@ mod tests {
 
     #[test]
     fn only_a_bearer_token_of_ours_is_extracted() {
-        let minted = mint();
+        let minted = mint().unwrap();
         let header = format!("Bearer {}", minted.secret);
 
         assert_eq!(from_header(&header), Some(minted.secret.as_str()));

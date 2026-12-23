@@ -373,9 +373,7 @@ pub(super) async fn overview(
 /// A timestamp the calendar cannot represent renders empty rather than panicking.
 /// It cannot happen for a window bounded by `now`, but the total form costs a line.
 fn iso_day(ts: i64) -> String {
-    DateTime::from_timestamp(ts, 0)
-        .map(|at| at.to_rfc3339())
-        .unwrap_or_default()
+    DateTime::from_timestamp(ts, 0).map_or_default(|at| at.to_rfc3339())
 }
 
 /// Aligns a sparse daily series onto `grid`, every missing day filled with zero.

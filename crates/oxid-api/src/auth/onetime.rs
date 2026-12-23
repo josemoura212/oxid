@@ -11,8 +11,9 @@
 //! arriving together would both read the same token and both succeed; `GETDEL`
 //! is one round trip, so exactly one of them gets a value back.
 
-use argon2::password_hash::rand_core::{OsRng, RngCore};
 use redis::{AsyncCommands, aio::ConnectionManager};
+
+use super::random_hex;
 
 const DEFAULT_NAMESPACE: &str = "oxid";
 
@@ -115,9 +116,7 @@ impl OneTimeTokens {
     pub async fn issue(&self, purpose: Purpose, user_id: i64) -> Result<String, TokenError> {
         let mut conn = self.conn.clone().ok_or(TokenError::Unavailable)?;
 
-        let mut bytes = [0u8; TOKEN_BYTES];
-        OsRng.fill_bytes(&mut bytes);
-        let token = hex::encode(bytes);
+        let token = random_hex::<TOKEN_BYTES>()?;
 
         let _: () = conn
             .set_ex(
@@ -223,4 +222,7 @@ pub enum TokenError {
 
     #[error(transparent)]
     Redis(#[from] redis::RedisError),
+
+    #[error("the operating system random source failed: {0}")]
+    Random(#[from] getrandom::Error),
 }

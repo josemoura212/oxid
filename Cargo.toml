@@ -9,7 +9,7 @@ default-members = ["crates/oxid-api", "crates/oxid-shared"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.97"
+rust-version = "1.100"
 authors = ["José Augusto <josemoura212@gmail.com>"]
 license = "MIT"
 repository = "https://github.com/josemoura212/oxid"
@@ -19,19 +19,19 @@ publish = false
 [workspace.dependencies]
 oxid-shared = { path = "crates/oxid-shared" }
 
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 # Password hashing is meant to be slow — that is the defence. It also means every
 # verification spends real CPU (~19 MiB and tens of milliseconds at the parameters
 # in `auth::password`), which is why hashing runs off the runtime, under a
 # concurrency cap, behind its own rate limit.
 #
-# The `rand` feature carries the OS random source used for salts and session ids,
-# so there is no separate rand dependency — and no chance of two incompatible
-# rand_core versions ending up in the tree.
-argon2 = { version = "0.5.3", features = ["std", "rand"] }
+# Salts come from `getrandom`, which argon2 enables by default. Session ids and
+# tokens read the same crate directly instead of going through argon2's re-exports.
+argon2 = "0.6.0"
+getrandom = "0.4.4"
 axum = "0.8.9"
-axum-extra = { version = "0.12.6", features = ["cookie"] }
-clickhouse = { version = "0.15.1", default-features = false, features = [
+axum-extra = { version = "0.12.7", features = ["cookie"] }
+clickhouse = { version = "0.15.3", default-features = false, features = [
     "lz4",
     "chrono",
     "inserter",
@@ -41,25 +41,25 @@ hex = "0.4.3"
 # default drags in native-tls: rustls is already the whole tree's TLS stack (sqlx,
 # redis, clickhouse), and a second one would mean two root stores to trust and two
 # to keep current.
-reqwest = { version = "0.12.28", default-features = false, features = [
-    "rustls-tls",
+reqwest = { version = "0.13.5", default-features = false, features = [
+    "rustls",
     "json",
     "http2",
 ] }
 # Digest for API tokens. Explicit rather than leaning on the copy redis and
 # clickhouse pull in: a transitive dependency is not a promise.
-sha2 = "0.10.9"
+sha2 = "0.11.3"
 # The cookie crate expresses Max-Age with this; using anything else would mean
 # converting at every call site.
 time = "0.3.44"
-config = { version = "0.15.25", default-features = false, features = ["yaml"] }
-redis = { version = "1.5.0", default-features = false, features = [
+config = { version = "0.15.27", default-features = false, features = ["yaml"] }
+redis = { version = "1.8.5", default-features = false, features = [
     "tokio-comp",
     "tokio-rustls-comp",
     "connection-manager",
 ] }
 console_error_panic_hook = "0.1.7"
-gloo-net = { version = "0.7.0", features = ["http"] }
+gloo-net = { version = "0.8.0", features = ["http"] }
 # Already in the tree via web-sys; taken as a direct dependency for
 # `encode_uri_component` — the browser's own query encoder, used so an opaque
 # cursor survives the query string instead of a hand-rolled escaper that breaks
@@ -69,7 +69,7 @@ gloo-storage = "0.4.0"
 # web-sys gates every browser API behind its own feature, and the default set is
 # empty on purpose. Clipboard for the copy button; Document and Element to keep
 # `lang`, `<title>` and the description in step with the chosen language.
-web-sys = { version = "0.3.103", features = [
+web-sys = { version = "0.3.107", features = [
     "Clipboard",
     "Document",
     "Element",
@@ -77,23 +77,23 @@ web-sys = { version = "0.3.103", features = [
     "Window",
 ] }
 http-body-util = "0.1.3"
-metrics = "0.24.6"
+metrics = "0.25.1"
 # `default-features = false` drops the crate's own HTTP listener, which would
 # pull in a second hyper stack and rustls just to serve one text endpoint. The
 # recorder handle renders to a string, and axum already serves it.
-metrics-exporter-prometheus = { version = "0.18.3", default-features = false }
-leptos = "0.8.20"
+metrics-exporter-prometheus = { version = "0.19.0", default-features = false }
+leptos = "0.8.23"
 secrecy = { version = "0.10.3", features = ["serde"] }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 thiserror = "2.0.19"
-tokio = { version = "1.53.1", features = ["full"] }
+tokio = { version = "1.55.0", features = ["full"] }
 tower = "0.5.3"
-tower-http = { version = "0.7.0", features = ["trace"] }
+tower-http = { version = "0.7.1", features = ["trace"] }
 tower_governor = "0.8.0"
-tracing = "0.1.44"
+tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
-url = "2.5.8"
+url = "2.5.9"
 
 [workspace.dependencies.sqlx]
 default-features = false
@@ -103,14 +103,35 @@ features = [
     "chrono",
     "migrate",
     "macros",
-    "tls-rustls-ring",
+    # The crypto provider reqwest brings. With a second one compiled in, rustls
+    # refuses to pick a default and panics on the first connection.
+    "tls-rustls-aws-lc-rs",
 ]
-version = "0.9.0"
+version = "0.9.1"
+
+[profile.dev]
+debug = "line-tables-only"
+split-debuginfo = "unpacked"
+
+# Slow on purpose, and unoptimized it is slower still: the login tests spend
+# most of their time here.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
 
 [profile.release]
-lto = "fat"
+# Fat LTO relinks the whole dependency tree on every change to the API.
+lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+# The front end is a download before it is a program, so it is built for size.
+[profile.web]
+inherits = "release"
+lto = "fat"
+opt-level = "z"
 
 [workspace.lints.rust]
 warnings = "deny"
@@ -136,6 +157,9 @@ return_self_not_must_use = "allow"
 # no future is `Send` on wasm32 (single-threaded), so the lint is pure noise in
 # oxid-web. On the back it is redundant: `tokio::spawn` already requires `Send`.
 future_not_send = "allow"
+# Leptos expands `#[component]` into a builder made of empty enums, and the lint
+# reports every one of them as ours.
+empty_enums = "allow"
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"

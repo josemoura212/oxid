@@ -1,17 +1,29 @@
 # Development image only — hot reload with the source bind-mounted from the
 # host. Production build comes in Stage 8 (multi-stage, slim runtime).
-FROM rust:1.97-bookworm
+#
+# Prebuilt tools, pinned by checksum. trunk and wasm-bindgen are the versions of
+# Dockerfile.web.
+FROM scratch AS tools-amd64
+ADD --checksum=sha256:755255661b7742c87dcf7f966d71c5b0b36cc45ab937305f3a5d297c46f5e797 https://github.com/trunk-rs/trunk/releases/download/v0.22.3/trunk-x86_64-unknown-linux-gnu.tar.gz /trunk.tar.gz
+ADD --checksum=sha256:9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz /wasm-bindgen.tar.gz
+ADD --checksum=sha256:ce659e463db82ac6b21bf848c6c9009980f1d13547e66ad52739384d221b81c2 https://github.com/watchexec/watchexec/releases/download/v2.9.1/watchexec-2.9.1-x86_64-unknown-linux-gnu.tar.xz /watchexec.tar.xz
+
+FROM scratch AS tools-arm64
+ADD --checksum=sha256:daa2bc863f4efd682f0b7497f7e2f798072e36d76a127993b5a8c37eba6fb67f https://github.com/trunk-rs/trunk/releases/download/v0.22.3/trunk-aarch64-unknown-linux-gnu.tar.gz /trunk.tar.gz
+ADD --checksum=sha256:cc8dd8e90aa9111758168d30c63a14b7f0276997d9d60d3e160a1fb5e7d3b919 https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-aarch64-unknown-linux-gnu.tar.gz /wasm-bindgen.tar.gz
+ADD --checksum=sha256:5b1dd5a5b0c64712ef5116edf7d88fbbd1bb0ae9caf28f234f0fddfb5a62bf78 https://github.com/watchexec/watchexec/releases/download/v2.9.1/watchexec-2.9.1-aarch64-unknown-linux-gnu.tar.xz /watchexec.tar.xz
+
+FROM tools-${TARGETARCH} AS tools
+
+FROM rust:1.100-trixie
 
 RUN rustup target add wasm32-unknown-unknown
 
-# binstall pulls prebuilt binaries; `cargo install` would compile these from
-# source and add ~10 minutes to the image build.
-RUN curl -fsSL https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash \
-    && cargo binstall -y --install-path /usr/local/bin \
-    watchexec-cli \
-    trunk \
-    wasm-bindgen-cli \
-    && rm -rf /usr/local/cargo/registry
+COPY --from=tools / /tmp/tools/
+RUN tar -xzf /tmp/tools/trunk.tar.gz -C /usr/local/bin trunk \
+    && tar -xzf /tmp/tools/wasm-bindgen.tar.gz -C /usr/local/bin --strip-components=1 --wildcards '*/wasm-bindgen' \
+    && tar -xJf /tmp/tools/watchexec.tar.xz -C /usr/local/bin --strip-components=1 --wildcards '*/watchexec' \
+    && rm -rf /tmp/tools
 
 # CARGO_HOME outside the image default so the container can run as the host
 # user (UID 1000) without permission errors on the registry cache.

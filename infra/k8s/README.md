@@ -7,15 +7,17 @@ differ.
 | File | What it is |
 |---|---|
 | `00-namespace.yaml` | the `oxid` namespace |
+| `05-config.yaml` | the ConfigMap the API and the migration Job share |
 | `10-postgres.yaml` | StatefulSet + headless Service + PVC |
 | `20-redis.yaml` | Deployment + Service, no volume — the cache is disposable |
 | `25-clickhouse.yaml` | StatefulSet + headless Service + PVC + tuning ConfigMap, for click analytics |
-| `30-api.yaml` | API Deployment, ConfigMap and Service |
+| `30-api.yaml` | API Deployment and Service |
 | `40-deploy-access.yaml` | ServiceAccount, Role and RoleBinding for CI |
 | `50-migrate-job.yaml` | migration Job, templated on `IMAGE_REF` |
 | `60-web.yaml` | front end Deployment and Service |
 | `monitoring/` | PodMonitor and Grafana, for a cluster already running Prometheus |
 | `mint-kubeconfig.sh` | builds a kubeconfig for the CI ServiceAccount |
+| `mint-deploy-key.sh` | gives the deploy workflow an SSH key that only reaches the cluster API |
 
 ## Applying
 
@@ -44,6 +46,7 @@ kubectl -n oxid create secret generic oxid-clickhouse \
 kubectl apply -f infra/k8s/25-clickhouse.yaml
 kubectl -n oxid rollout status statefulset/clickhouse
 
+kubectl apply -f infra/k8s/05-config.yaml
 kubectl apply -f infra/k8s/30-api.yaml
 kubectl apply -f infra/k8s/60-web.yaml
 ```
@@ -53,7 +56,7 @@ workflow publish it, or push one by hand from `infra/Dockerfile`.
 
 ## What you will want to change
 
-- **`APP_APPLICATION__BASE_URL`** in `30-api.yaml` — the shortener puts this in
+- **`APP_APPLICATION__BASE_URL`** in `05-config.yaml` — the shortener puts this in
   every response it generates, so a wrong value ships broken links.
 - **`nodePort`** on the API and front end Services. They are `NodePort` because
   the proxy in this setup lives outside the cluster; with an ingress controller
@@ -99,9 +102,24 @@ at the NodePort. If you run an ingress controller inside it, you want Ingress
 objects and no NodePort at all. Neither is more correct; they are different
 environments.
 
-## Deploys change the image, not the manifest
+## What the deploy workflow applies
 
-`.github/workflows/deploy.yml` uses `kubectl set image` **by digest**, which
-touches only the container image — a tag cannot tell you what is running nor what
-to roll back to. Change anything else here (probes, resources, securityContext)
-and it takes a manual `kubectl apply`; the workflow will not pick it up.
+`.github/workflows/deploy.yml` applies `05-config.yaml`, runs the migration Job, and
+then applies `30-api.yaml` and `60-web.yaml` with the image swapped in **by digest**: a
+tag cannot tell you what is running nor what to roll back to. Everything else here
+(databases, RBAC, monitoring) takes a manual `kubectl apply`.
+
+## How the workflow reaches the cluster
+
+The cluster API needs no public port. The runner opens an SSH tunnel to the node and
+talks to the API on the node's loopback:
+
+```bash
+./infra/k8s/mint-deploy-key.sh <ssh host>
+```
+
+`<ssh host>` is how your own ssh reaches the node, as root or as an account whose sudo
+asks for no password. The script creates an account with no shell, installs a key that can
+open that one forward, checks that the API answers through it, and stores the key in the
+`production` environment on GitHub. It stops if that environment answers to any branch
+other than `main`. Running it again replaces the key.

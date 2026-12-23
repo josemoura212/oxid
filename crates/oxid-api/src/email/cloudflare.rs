@@ -14,11 +14,6 @@ use serde::Serialize;
 
 use super::{MailError, Message};
 
-/// How long a send may take before it is abandoned. Same reasoning as the Resend
-/// client: this runs inside a request handler, and a provider that hangs would
-/// hold a connection.
-const TIMEOUT_SECONDS: u64 = 10;
-
 #[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
@@ -49,13 +44,7 @@ struct Payload<'a> {
 impl Client {
     pub fn new(api_token: &str, account_id: &str, from: &str) -> Self {
         Self {
-            http: reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(TIMEOUT_SECONDS))
-                .build()
-                .unwrap_or_else(|err| {
-                    tracing::error!(%err, "falling back to an HTTP client with no timeout");
-                    reqwest::Client::default()
-                }),
+            http: crate::http::client(),
             api_token: SecretString::from(api_token.to_owned()),
             account_id: account_id.to_owned(),
             from: from.to_owned(),

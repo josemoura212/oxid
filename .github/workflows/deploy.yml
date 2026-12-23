@@ -8,12 +8,18 @@ name: Deploy
 # missing KUBECONFIG. A push event runs in the base repository and always has
 # them.
 #
-# What keeps an admin-bypass push from shipping unreviewed is not the trigger,
-# it is the `production` environment on the deploy job below: with required
-# reviewers configured, the job waits for a human either way.
+# A direct push to main is refused for everyone, admins included, and the
+# `production` environment on the deploy job below answers only to main.
 on:
   push:
     branches: [main]
+    # Nothing here reaches an image or a manifest, and a deploy is two release
+    # builds, a migration Job and a rollout.
+    paths-ignore:
+      - "**.md"
+      - "extension/**"
+      - ".github/workflows/ci.yml"
+      - ".github/dependabot.yml"
   workflow_dispatch:
 
 env:
@@ -31,6 +37,8 @@ concurrency:
 jobs:
   build:
     name: build ${{ matrix.name }}
+    # A manual run can start from any branch, and only main went through review.
+    if: github.ref == 'refs/heads/main'
     # Native ARM runner, not amd64 + QEMU. The target node is arm64, so the
     # images have to be — and emulating it costs 2-3x the build time on a release
     # profile that is already slow. Free on public repositories.
@@ -57,18 +65,20 @@ jobs:
       web-digest: ${{ steps.digest.outputs.web }}
 
     steps:
-      - uses: actions/checkout@v7
+      # By commit, not tag, in every job below: a tag can be moved, and these
+      # steps run next to the registry token and the cluster credential.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - uses: docker/login-action@v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.OWNER }}/${{ matrix.image }}
           # The commit SHA is the tag that matters: `latest` cannot tell you what
@@ -78,7 +88,7 @@ jobs:
             type=raw,value=latest,enable={{is_default_branch}}
 
       - id: push
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: ${{ matrix.dockerfile }}
@@ -106,11 +116,36 @@ jobs:
     runs-on: ubuntu-latest
     needs: build
     environment: production
+    permissions:
+      contents: read
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: azure/setup-kubectl@v5
+      - uses: azure/setup-kubectl@bda439f5f36b99b262ebdcd3613869bddb064c8e # v5.2.0
+
+      # The cluster API is not published: it answers on the node's loopback, and
+      # this forward is the way in. On the node the key opens this one
+      # destination and has no shell. Minted by infra/k8s/mint-deploy-key.sh.
+      - name: Open a tunnel to the cluster API
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+          SSH_TARGET: ${{ secrets.DEPLOY_SSH_TARGET }}
+        run: |
+          umask 077
+          mkdir -p "$HOME/.ssh"
+          printf '%s\n' "$SSH_KEY" > "$HOME/.ssh/deploy"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          ssh -fN -i "$HOME/.ssh/deploy" \
+            -o BatchMode=yes \
+            -o ConnectTimeout=15 \
+            -o ExitOnForwardFailure=yes \
+            -o IdentitiesOnly=yes \
+            -o ServerAliveInterval=15 \
+            -o StrictHostKeyChecking=yes \
+            -L 127.0.0.1:6443:127.0.0.1:6443 \
+            "$SSH_TARGET"
 
       # A kubeconfig for a ServiceAccount scoped to the `oxid` namespace — not
       # the cluster admin one. Minted by infra/k8s/mint-kubeconfig.sh.
@@ -121,6 +156,7 @@ jobs:
           mkdir -p "$HOME/.kube"
           printf '%s' "$KUBECONFIG_B64" | base64 -d > "$HOME/.kube/config"
           chmod 600 "$HOME/.kube/config"
+          kubectl config set-cluster k3s --server=https://127.0.0.1:6443
 
       # **Before the migrations, and that ordering is the point.**
       #
@@ -188,6 +224,6 @@ jobs:
       - name: Smoke test
         run: |
           kubectl -n oxid run "smoke-${GITHUB_RUN_ID}" \
-            --rm -i --restart=Never --image=curlimages/curl:latest -- \
+            --rm -i --restart=Never --image=curlimages/curl:8.24.0 -- \
             sh -c 'curl -fsS --max-time 10 http://api.oxid.svc.cluster.local:3000/health \
                 && curl -fsS --max-time 10 http://web.oxid.svc.cluster.local:8080/healthz'

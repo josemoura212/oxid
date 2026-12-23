@@ -10,7 +10,7 @@
     "package": "node build.mjs && node package.mjs"
   },
   "devDependencies": {
-    "@types/chrome": "^0.0.287",
-    "typescript": "^5.7.2"
+    "@types/chrome": "^0.3.10",
+    "typescript": "^7.1.2"
   }
 }

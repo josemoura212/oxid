@@ -15,6 +15,16 @@ use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 
 use crate::{error::AppError, repo, state::AppState};
 
+/// `N` bytes from the operating system's random source, as hex.
+///
+/// Behind every bearer credential this service hands out: sessions, API tokens and
+/// one-time links.
+pub(crate) fn random_hex<const N: usize>() -> Result<String, getrandom::Error> {
+    let mut bytes = [0u8; N];
+    getrandom::fill(&mut bytes)?;
+    Ok(hex::encode(bytes))
+}
+
 /// Cookie carrying the session id.
 pub const SESSION_COOKIE: &str = "oxid_session";
 

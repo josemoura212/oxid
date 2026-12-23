@@ -987,31 +987,10 @@ endereço, ou não tem conta — e o produto não diz qual.
 
 ---
 
-## SonarQube no CI ✅
+## SonarQube no CI (removido)
 
-- [x] Job no `ci.yml` com `SonarSource/sonarqube-scan-action`
-- [x] `fetch-depth: 0` no checkout — sem histórico completo o Sonar não calcula *new code*
-- [x] `sonar-project.properties`: `sonar.sources=crates`, excluindo `target/`, `.sqlx/`,
-      `dist/` e `fonts/`
-- [x] Importar o que já temos em vez de duplicar análise: `cargo clippy
-      --message-format=json` e LCOV do `cargo llvm-cov` (medido dentro do job de testes, que
-      já tem Postgres e Redis de pé)
-- [x] Scan pulado em PR de fork, onde o `SONAR_TOKEN` não existe — falharia sem dizer o
-      motivo
-- [ ] Adicionar `SONAR_TOKEN` em Settings → Secrets → Actions
-- [ ] Confirmar o `projectKey` depois de importar o projeto (`organization` já está
-      confirmada: é a mesma de `josemoura212/FC-sonar-node`)
-
-**Por que aqui precisa de token, e no `Fc-sonar` não precisou.** Aquele repositório usa
-*Automatic Analysis*, em que o SonarQube Cloud lê o repositório pelo app do GitHub, sem CI e
-sem segredo. Esse modo cobre todas as linguagens **exceto Objective-C, Dart e Rust** — e não
-importa cobertura nem relatório de linter externo. Ou seja: para este projeto ele não
-funcionaria, e mesmo se funcionasse deixaria de fora justamente o clippy e o LCOV. O
-`FC-sonar-node` já usa o caminho com scanner e token, que é o adotado aqui.
-
-**Por que importar em vez de deixar o Sonar analisar por conta:** o portão de lint do CI já
-é a afirmação mais rígida sobre este código — clippy com `pedantic` em deny. Se o Sonar
-reportasse critério próprio, passariam a existir dois padrões em desacordo.
+Saiu em 22/12/2026, por decisão do dono do projeto. O portão de lint continua sendo o clippy
+com `pedantic` em deny. A cobertura era medida só para alimentar o Sonar e saiu junto.
 
 ## Superfície de rede — o que generalizou
 
@@ -1145,7 +1124,33 @@ aquele ConfigMap — não só para o que a introduziu. Ligar uma feature em um D
 e esquecer o Job que divide a mesma configuração é uma falha que nenhum teste local
 pega, porque local carrega um arquivo de configuração completo.
 
-## Pendência de CI — quem segura um deploy não revisado
+## CI: tempo de compilação ✅
+
+Medido no runner do GitHub, sem cache, antes e depois do mesmo PR (22/12/2026).
+
+| Etapa | Antes | Depois | O que mudou |
+|---|---|---|---|
+| Compilar os testes | 97 s | 65 s | sem cobertura, `debug = "line-tables-only"` |
+| Rodar os testes | 54 s | 8 s | Argon2 com `opt-level = 3` no perfil dev |
+| Última crate da API | 84 s | 49 s | `lto = "thin"` no lugar de `"fat"` |
+| Última crate do site | 74 s | 22 s | dependências em camada própria no `Dockerfile.web` |
+| Site baixado (gzip) | 405 KB | 245 KB | perfil `web`, com `opt-level = "z"` |
+
+**O teste mais lento era a senha.** O Argon2 é caro de propósito, e sem otimização custa várias
+vezes mais. Otimizar só essa dependência derrubou o tempo dos testes sem mexer em código.
+
+**Um check só no ruleset.** Cada job roda quando o PR mexe no que ele cobre, e um job pulado não
+informa o nome que o ruleset espera. O obrigatório é o `ci passed`, que lê o resultado dos outros
+e roda sempre, porque o GitHub conta check obrigatório pulado como aprovado.
+
+**O CI completo roda uma vez.** Um push no PR roda só o `fmt`. O resto espera o clique em *Ready for
+review* ou *Enable auto-merge*. Num push comum o último job sai com outro nome, porque o `ci passed`
+só pode existir quando tudo rodou.
+
+**Versão do compilador fixa.** Com `stable` flutuante, um lint novo do clippy quebra o CI no dia
+em que sai. Agora a versão vem do `rust-toolchain.toml` e sobe em commit próprio.
+
+## CI: quem segura um deploy não revisado ✅
 
 **O que foi tentado e revertido:** disparar o deploy em `pull_request` com `types: [closed]`,
 para que push direto na `main` (possível com o bypass de admin) não publicasse nada. Falha
@@ -1157,13 +1162,12 @@ tempo.
 ruleset, a única forma de a `main` andar é um PR mergeado, então o gatilho já descreve a
 realidade.
 
-**O que falta:** o gatilho nunca foi o lugar certo para barrar deploy não revisado — quem faz
-isso é o **environment**. O job de deploy já declara `environment: production`; com *required
-reviewers* configurado, ele fica pendente esperando aprovação humana, **inclusive num push de
-bypass**. É mais forte do que o gatilho conseguia ser.
+**O que fechou a pendência:** a exceção do admin no ruleset passou a valer só dentro de um PR,
+então push direto na `main` é recusado para todo mundo. E o environment `production` só aceita
+a branch `main`: um workflow editado em outra branch não alcança os secrets dele.
 
-- [ ] Configurar *required reviewers* no environment `production` (Settings → Environments)
-- [ ] Confirmar que um push de bypass fica pendente de aprovação em vez de publicar
+- [x] Push direto na `main` recusado, inclusive para admin
+- [x] Environment `production` restrito à `main`
 
 **Descartado:** `pull_request_target` roda no contexto base *com* secrets — fazer checkout do
 código do fork ali entrega as credenciais a quem abriu o PR. `workflow_run` resolveria, mas

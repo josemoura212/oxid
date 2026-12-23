@@ -25,7 +25,7 @@
       on the way out, so the wire cost is much smaller than the file size
       suggests. Worth revisiting when trunk ships a working arm64 binary.
     -->
-    <link data-trunk rel="rust" data-wasm-opt="0" />
+    <link data-trunk rel="rust" data-wasm-opt="0" data-cargo-profile-release="web" />
     <!--
       Inlined rather than linked: as a separate file the stylesheet costs a full
       round trip before the first paint, which is where Lighthouse's 150 ms of

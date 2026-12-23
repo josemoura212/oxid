@@ -5,24 +5,57 @@
 # of CSS. nginx also serves static files far better than a hand-rolled handler:
 # brotli, cache headers and sendfile come for free.
 
-FROM rust:1.97-bookworm AS builder
+# Pinned by checksum, because these two write the JavaScript and WebAssembly that
+# the login page runs. wasm-bindgen has to be the version in Cargo.lock: on a
+# mismatch trunk downloads another one by itself, outside of this check.
+FROM scratch AS tools-amd64
+ADD --checksum=sha256:755255661b7742c87dcf7f966d71c5b0b36cc45ab937305f3a5d297c46f5e797 https://github.com/trunk-rs/trunk/releases/download/v0.22.3/trunk-x86_64-unknown-linux-gnu.tar.gz /trunk.tar.gz
+ADD --checksum=sha256:9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz /wasm-bindgen.tar.gz
+
+FROM scratch AS tools-arm64
+ADD --checksum=sha256:daa2bc863f4efd682f0b7497f7e2f798072e36d76a127993b5a8c37eba6fb67f https://github.com/trunk-rs/trunk/releases/download/v0.22.3/trunk-aarch64-unknown-linux-gnu.tar.gz /trunk.tar.gz
+ADD --checksum=sha256:cc8dd8e90aa9111758168d30c63a14b7f0276997d9d60d3e160a1fb5e7d3b919 https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-aarch64-unknown-linux-gnu.tar.gz /wasm-bindgen.tar.gz
+
+FROM tools-${TARGETARCH} AS tools
+
+# ---
+
+FROM rust:1.100-trixie AS builder
 
 RUN rustup target add wasm32-unknown-unknown
 
-RUN curl -fsSL https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash \
-    && cargo binstall -y --install-path /usr/local/bin trunk wasm-bindgen-cli
+COPY --from=tools / /tmp/tools/
+RUN tar -xzf /tmp/tools/trunk.tar.gz -C /usr/local/bin trunk \
+    && tar -xzf /tmp/tools/wasm-bindgen.tar.gz -C /usr/local/bin --strip-components=1 --wildcards '*/wasm-bindgen'
 
 WORKDIR /build
 
+# Dependencies in their own layer, as in the API image. Profile and target have
+# to be the ones trunk builds with below, or it compiles all of them again.
 COPY Cargo.toml Cargo.lock ./
-COPY crates crates
+COPY crates/oxid-api/Cargo.toml crates/oxid-api/
+COPY crates/oxid-shared/Cargo.toml crates/oxid-shared/
+COPY crates/oxid-web/Cargo.toml crates/oxid-web/
+RUN mkdir -p crates/oxid-api/src/bin crates/oxid-shared/src crates/oxid-web/src \
+    && echo 'fn main() {}' > crates/oxid-api/src/main.rs \
+    && echo 'fn main() {}' > crates/oxid-api/src/bin/migrate.rs \
+    && touch crates/oxid-api/src/lib.rs crates/oxid-shared/src/lib.rs \
+    && echo 'fn main() {}' > crates/oxid-web/src/main.rs \
+    && cargo build --locked --profile web --target wasm32-unknown-unknown -p oxid-web \
+    && rm -rf crates/oxid-shared/src crates/oxid-web/src
+
+COPY crates/oxid-shared crates/oxid-shared
+COPY crates/oxid-web crates/oxid-web
+# cargo compares mtimes, and COPY keeps the ones from the build context: without
+# this it links the stubs.
+RUN find crates -name '*.rs' -exec touch {} +
 
 WORKDIR /build/crates/oxid-web
 
 # `--public-url /assets/` is what keeps the two namespaces apart: the API matches
 # `/{code}` on any single-segment path, so a root-level `oxid-web-abc.wasm` would
 # be read as a shortcode. Under `/assets/` there is no overlap at all.
-RUN trunk build --release --public-url /assets/
+RUN trunk build --release --locked --public-url /assets/
 
 # ---
 
@@ -31,7 +64,7 @@ RUN trunk build --release --public-url /assets/
 # manifest it loses CAP_CHOWN and dies at boot with "Operation not permitted".
 # This variant runs as uid 101 from the start, keeps its temp paths under /tmp,
 # and listens on 8080 — no privileged port, nothing to chown.
-FROM nginxinc/nginx-unprivileged:1.29-alpine
+FROM nginxinc/nginx-unprivileged:1.31-alpine
 
 COPY --from=builder /build/crates/oxid-web/dist /usr/share/nginx/html
 COPY infra/nginx/web.conf /etc/nginx/conf.d/default.conf

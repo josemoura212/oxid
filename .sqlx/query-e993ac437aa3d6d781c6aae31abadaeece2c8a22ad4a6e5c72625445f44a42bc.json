@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        DELETE FROM domains\n        WHERE owner_id = $1 AND host = $2\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e993ac437aa3d6d781c6aae31abadaeece2c8a22ad4a6e5c72625445f44a42bc"
+}

@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT sc.id AS \"code_id!\", d.host AS \"host?\", sc.alias\n        FROM short_codes sc\n        LEFT JOIN domains d ON d.id = sc.domain_id\n        WHERE sc.owner_id = $1\n        ORDER BY sc.created_at DESC, sc.id DESC\n        LIMIT $2\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "code_id!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "short_codes",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "host?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "domains",
+            "name": "host"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "alias",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "short_codes",
+            "name": "alias"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "d7bc86b5fc89c1a4a41db47c981a4eeacfc1f0aeff36fe777006bc5acceeec46"
+}

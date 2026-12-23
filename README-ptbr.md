@@ -187,6 +187,83 @@ como `application/problem+json`:
 ocorrência específica. Erros de banco nunca chegam ao cliente — nomes de tabela,
 coluna e constraint entregariam um mapa do schema.
 
+## Domínios próprios
+
+Uma conta pode usar um nome escolhido num domínio dela, como
+`https://go.example.com/lancamento`. O código gerado continua no domínio do
+serviço, e os dois não se misturam: domínio próprio não serve código gerado, e o
+domínio principal não serve nome.
+
+Os pedidos desses nomes precisam chegar a este serviço com o cabeçalho `Host`
+original. As chamadas abaixo aceitam um token de API, criado na tela da conta, ou
+o cookie de sessão.
+
+Cadastre o domínio (até 5 por conta). `reserved_names` é opcional e lista até 100
+caminhos que o site do próprio domínio já responde. Cadastrar o mesmo domínio de novo
+troca a lista, ou mantém a atual quando nenhuma é enviada:
+
+```bash
+curl -X POST http://127.0.0.1:3000/v1/domains \
+  -H "Authorization: Bearer $OXID_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"host":"go.example.com","reserved_names":["blog"]}'
+```
+
+```json
+{
+  "host": "go.example.com",
+  "reserved_names": ["blog"],
+  "txt_name": "_oxid.go.example.com",
+  "txt_value": "oxid-verify=<token>"
+}
+```
+
+Publique esse registro TXT no seu provedor de DNS e peça a conferência. Enquanto o
+registro não aparece, a resposta continua `200`, sem `verified_at`:
+
+```bash
+curl -X POST http://127.0.0.1:3000/v1/domains/go.example.com/verify \
+  -H "Authorization: Bearer $OXID_TOKEN"
+```
+
+O domínio segue o registro TXT. Se ele mudar de dono, a conferência do novo dono
+passa o domínio para a conta dele assim que o registro anterior some, e os nomes da
+conta anterior param de funcionar em até um minuto.
+
+Crie o link. O nome tem até 40 caracteres: letras minúsculas, dígitos e hifens
+entre eles. Envie `domain` como a API devolveu:
+
+```bash
+curl -X POST http://127.0.0.1:3000/v1/shorten \
+  -H "Authorization: Bearer $OXID_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"url":"https://exemplo.com/pagina","domain":"go.example.com","alias":"lancamento"}'
+```
+
+```json
+{
+  "code": "eDrBKMi",
+  "short_url": "https://go.example.com/lancamento",
+  "long_url": "https://exemplo.com/pagina"
+}
+```
+
+O `code` é o que `PATCH /v1/urls/{code}` (corpo `{"url":"..."}`),
+`DELETE /v1/urls/{code}` e `GET /v1/urls/{code}/stats` recebem. O nome redireciona
+com `302`, porque o destino pode mudar.
+
+| Chamada | Respostas |
+|---|---|
+| `POST /v1/domains` | `200`; `400` domínio ou nome reservado inválido, domínios demais; `401` |
+| `POST /v1/domains/{host}/verify` | `200`; `401`; `404`; `409` outra conta provou a posse e o registro dela continua publicado |
+| `DELETE /v1/domains/{host}` | `204`; `401`; `404`; `409` ainda há links |
+| `POST /v1/shorten` com nome | `200`, o mesmo link se repetido; `400` só um entre `domain` e `alias`, nome ou URL inválidos; `401`; `404` domínio de outra conta ou não verificado; `409` nome em uso ou reservado (`v1` e `health` sempre são) |
+| `PATCH /v1/urls/{code}` | `200`; `400`; `401`; `404` não é um link com nome seu, ou o domínio dele não está mais verificado na sua conta |
+| `DELETE /v1/urls/{code}` | `204`; `401`; `404` não é um link com nome seu |
+| `GET https://<domínio>/<nome>` | `302`; `404`; `503` com `Retry-After` quando o banco está fora |
+
+Chamadas que escrevem também podem responder `429`.
+
 ## Observabilidade
 
 As métricas são servidas em **porta própria**, nunca no router público:

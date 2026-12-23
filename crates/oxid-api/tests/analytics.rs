@@ -3,19 +3,41 @@
 //! not accumulate.
 #![allow(clippy::unwrap_used)]
 
-use std::time::Duration;
+use std::{num::NonZeroUsize, sync::Arc, time::Duration};
 
-use oxid::{
-    analytics::{ClickEvent, ClickSink, DateRange, Summary},
-    configuration::{AnalyticsBackend, AnalyticsSettings, ClickHouseSettings},
+use axum::{
+    body::Body,
+    http::{Request, StatusCode, header},
 };
-use sqlx::types::chrono::{DateTime, Utc};
+use http_body_util::BodyExt;
+use oxid::{
+    analytics::{ClickEvent, ClickSink, ClickTx, DateRange, Summary},
+    auth::{
+        onetime::OneTimeTokens,
+        password::{Decoy, Hasher},
+        session::SessionStore,
+        token,
+    },
+    cache::Cache,
+    codec,
+    configuration::{AnalyticsBackend, AnalyticsSettings, ClickHouseSettings, RateLimitSettings},
+    dns::Dns,
+    email::Mailer,
+    repo, routes,
+    state::AppState,
+};
+use oxid_shared::OverviewStats;
+use sqlx::{
+    PgPool,
+    types::chrono::{DateTime, Utc},
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
     sync::mpsc,
     time::timeout,
 };
+use tower::ServiceExt;
 
 const DEFAULT_HTTP: &str = "127.0.0.1:8123";
 
@@ -356,7 +378,7 @@ async fn overview_groups_every_codes_clicks_in_one_pass() {
     // both — and the overview reads the same rows the summary just saw.
     await_clicks(&sink, code_a, range, 2).await;
 
-    let groups = sink.overview(&[code_a, code_b], range).await.unwrap();
+    let groups = sink.overview(&[code_a, code_b], range, 8).await.unwrap();
 
     assert_eq!(groups.len(), 2, "one group per code");
 
@@ -422,7 +444,7 @@ async fn overview_of_no_codes_is_empty() {
     let sink = sink().await;
 
     let range = window();
-    let groups = sink.overview(&[], range).await.unwrap();
+    let groups = sink.overview(&[], range, 8).await.unwrap();
 
     assert!(groups.is_empty(), "{groups:?}");
 }
@@ -605,4 +627,134 @@ async fn a_disabled_sink_returns_an_empty_breakdown() {
 
     assert_eq!(breakdown.bots, 0);
     assert!(breakdown.countries.is_empty(), "{breakdown:?}");
+}
+
+/// Ids far enough apart between processes for a test that needs many at once.
+fn spread_id(n: i64) -> i64 {
+    8_000_000_000_i64
+        .saturating_add(i64::from(std::process::id()).saturating_mul(100))
+        .saturating_add(n)
+}
+
+#[tokio::test]
+async fn overview_returns_only_the_busiest_codes() {
+    let sink = sink().await;
+    let (quiet, middle, busy) = (spread_id(60), spread_id(61), spread_id(62));
+
+    sink.record(&[
+        event(quiet, days_ago(7, 9), 1),
+        event(middle, days_ago(7, 9), 2),
+        event(middle, days_ago(7, 10), 3),
+        event(busy, days_ago(7, 9), 4),
+        event(busy, days_ago(6, 9), 5),
+        event(busy, days_ago(6, 10), 6),
+    ])
+    .await
+    .unwrap();
+
+    let range = window();
+    await_clicks(&sink, busy, range, 3).await;
+
+    let groups = sink
+        .overview(&[quiet, middle, busy], range, 2)
+        .await
+        .unwrap();
+
+    let found: Vec<(i64, u64)> = groups.iter().map(|g| (g.code_id, g.total)).collect();
+    assert_eq!(found, vec![(middle, 2), (busy, 3)]);
+}
+
+/// The router with a real ClickHouse behind it. A token is the credential, so no
+/// Redis is involved.
+fn app(pool: PgPool, clicks: ClickSink) -> axum::Router {
+    let state = Arc::new(AppState {
+        db_pool: pool,
+        cache: Cache::disabled(),
+        sessions: SessionStore::disabled(),
+        tokens: OneTimeTokens::disabled(),
+        mailer: Mailer::disabled(),
+        site_url: "https://oxid.test".to_owned(),
+        dns: Dns::Fixed(Vec::new()),
+        require_confirmation: true,
+        base_url: "https://oxid.test".to_owned(),
+        proxy_hops: NonZeroUsize::MIN,
+        clicks,
+        clicks_tx: ClickTx::disabled(),
+        hasher: Hasher::new(1, Duration::from_secs(5), Decoy::generate().unwrap()),
+        secure_cookies: true,
+        session_ttl_seconds: 3600,
+    });
+
+    routes::router(
+        state,
+        RateLimitSettings {
+            shorten_per_second: 1_000,
+            shorten_burst: 10_000,
+            login_per_second: 1_000,
+            login_burst: 10_000,
+            email_per_second: 1_000,
+            email_burst: 10_000,
+            hash_concurrency: 1,
+            hash_wait_ms: 5_000,
+        },
+    )
+    .unwrap()
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn the_overview_counts_a_link_older_than_the_newest_fifty(pool: PgPool) {
+    let owner = repo::create_user(&pool, "ana@example.com", "not-a-real-hash")
+        .await
+        .unwrap()
+        .unwrap();
+    let minted = token::mint().unwrap();
+    repo::create_token(&pool, owner, 0, "tests", &minted.hash)
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Inserted oldest first, with ids chosen here: ClickHouse outlives the test
+    // database, so ids from the sequence would meet earlier runs' clicks.
+    for n in 0..51 {
+        let url_id = repo::upsert_url(&pool, &format!("https://example.com/{n}"))
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO short_codes (id, url_id, owner_id) VALUES ($1, $2, $3)")
+            .bind(spread_id(n))
+            .bind(url_id)
+            .bind(owner)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    let sink = sink().await;
+    let oldest = spread_id(0);
+    sink.record(&[event(oldest, days_ago(3, 10), 1)])
+        .await
+        .unwrap();
+    await_clicks(&sink, oldest, window(), 1).await;
+
+    let response = app(pool, sink)
+        .oneshot(
+            Request::builder()
+                .uri("/v1/urls/overview")
+                .header("x-forwarded-for", "203.0.113.10")
+                .header(header::AUTHORIZATION, format!("Bearer {}", minted.secret))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let overview: OverviewStats = serde_json::from_slice(&bytes).unwrap();
+
+    assert_eq!(overview.total, 1);
+    assert_eq!(overview.links.len(), 1);
+    assert_eq!(
+        Some(overview.links[0].code.clone()),
+        codec::shortcode(u64::try_from(oldest).unwrap())
+    );
 }

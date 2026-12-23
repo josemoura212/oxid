@@ -3,14 +3,16 @@ use std::{sync::Arc, time::Duration};
 use anyhow::Context;
 use axum::{
     Router,
-    routing::{delete, get, post},
+    routing::{delete, get, patch, post},
 };
 use tower_governor::{GovernorLayer, governor::GovernorConfigBuilder};
 use tower_http::trace::TraceLayer;
 
 use self::client_ip::ClientIp;
 use crate::{
+    codec,
     configuration::RateLimitSettings,
+    error::AppError,
     metrics::{HOUSEKEEPING_INTERVAL, every},
     state::AppState,
 };
@@ -74,7 +76,10 @@ pub fn router(state: Arc<AppState>, limits: RateLimitSettings) -> anyhow::Result
 
     Ok(Router::new()
         .route("/health", get(health::health))
-        .route("/v1/shorten", post(shorten::shorten).layer(shorten_limit))
+        .route(
+            "/v1/shorten",
+            post(shorten::shorten).layer(shorten_limit.clone()),
+        )
         // The e-mail limit, not the login one, and it is the tighter of the two.
         // Signup spends an Argon2 like login, but it also puts a message in an
         // inbox the caller chose — a confirmation link for a free address, a
@@ -145,6 +150,28 @@ pub fn router(state: Arc<AppState>, limits: RateLimitSettings) -> anyhow::Result
         // Click analytics for one owned code. Under `/v1/urls/` so it never
         // collides with a shortcode, which lives at the root.
         .route("/v1/urls/{code}/stats", get(urls::stats).layer(stats_limit))
+        // Named links only: a generated code is cached forever and never changes
+        // meaning. Pointing a name elsewhere stores a URL, so it takes the same
+        // limit as creating one.
+        .route(
+            "/v1/urls/{code}",
+            patch(urls::retarget)
+                .layer(shorten_limit)
+                .delete(urls::remove),
+        )
+        // Under the expensive limit: connecting writes, and verifying makes a
+        // request to a DNS resolver on behalf of the caller.
+        .route(
+            "/v1/domains",
+            post(domains::connect)
+                .layer(expensive_limit.clone())
+                .get(domains::list),
+        )
+        .route(
+            "/v1/domains/{host}/verify",
+            post(domains::verify).layer(expensive_limit.clone()),
+        )
+        .route("/v1/domains/{host}", delete(domains::disconnect))
         // Credentials for clients that are not a browser tab — the extension.
         // Minting takes the expensive limit: it is cheap for the server but a
         // stolen session should not be able to mint twelve of them in a second.
@@ -165,8 +192,25 @@ pub fn router(state: Arc<AppState>, limits: RateLimitSettings) -> anyhow::Result
         .with_state(state))
 }
 
+fn shortcode(code_id: i64) -> Result<String, AppError> {
+    let id = u64::try_from(code_id).map_err(|_| AppError::Internal("row id is negative"))?;
+    codec::shortcode(id).ok_or(AppError::Internal("row id outside the shortcode domain"))
+}
+
+fn named_url(host: &str, alias: &str) -> String {
+    format!("https://{host}/{alias}")
+}
+
+/// The row behind a public code. A malformed one answers like a missing one.
+fn code_id(code: &str) -> Result<i64, AppError> {
+    codec::resolve(code)
+        .and_then(|id| i64::try_from(id).ok())
+        .ok_or(AppError::NotFound)
+}
+
 mod accounts;
 mod client_ip;
+mod domains;
 mod health;
 mod resolve;
 mod shorten;

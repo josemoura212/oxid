@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT id\n        FROM short_codes\n        WHERE owner_id = $1\n        ORDER BY created_at DESC, id DESC\n        LIMIT $2\n        ",
+  "query": "\n        INSERT INTO short_codes (owner_id, url_id, domain_id, alias)\n        VALUES ($1, $2, $3, $4)\n        ON CONFLICT DO NOTHING\n        RETURNING id\n        ",
   "describe": {
     "columns": [
       {
@@ -18,12 +18,14 @@
     "parameters": {
       "Left": [
         "Int8",
-        "Int8"
+        "Int8",
+        "Int8",
+        "Text"
       ]
     },
     "nullable": [
       false
     ]
   },
-  "hash": "da8173846946210093f8d6b704041800939195a4c6ce60c10e266af01ba583f5"
+  "hash": "03a8d4992a8545ab535ce27e4d2555966a96a1f11cb842a642bfc374466f1603"
 }

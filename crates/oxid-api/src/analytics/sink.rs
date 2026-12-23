@@ -349,7 +349,9 @@ impl ClickSink {
         }
     }
 
-    /// Daily buckets for many codes at once, one query rather than one per link.
+    /// Daily buckets for the `limit` most clicked of `code_ids`, one query rather
+    /// than one per link. The cut happens in ClickHouse, so an account with
+    /// thousands of links does not stream all of their series back.
     ///
     /// The rows come back sorted by `(code_id, at)`, so folding them into groups
     /// is a single pass with no map. Each group's sparse series and its window
@@ -363,6 +365,7 @@ impl ClickSink {
         &self,
         code_ids: &[i64],
         range: DateRange,
+        limit: u8,
     ) -> Result<Vec<SeriesGroup>, SinkError> {
         match self {
             Self::Disabled => Ok(Vec::new()),
@@ -375,12 +378,20 @@ impl ClickSink {
                     .query(
                         "SELECT code_id, toUnixTimestamp(toStartOfDay(created_at)) AS at, count() AS clicks \
                          FROM click_events \
-                         WHERE code_id IN ? \
+                         WHERE code_id IN ( \
+                             SELECT code_id FROM click_events \
+                             WHERE code_id IN ? AND created_at >= fromUnixTimestamp(?) \
+                               AND created_at < fromUnixTimestamp(?) \
+                             GROUP BY code_id ORDER BY count() DESC, code_id LIMIT ? \
+                           ) \
                            AND created_at >= fromUnixTimestamp(?) \
                            AND created_at <  fromUnixTimestamp(?) \
                          GROUP BY code_id, at ORDER BY code_id, at",
                     )
                     .bind(code_ids)
+                    .bind(from)
+                    .bind(to)
+                    .bind(limit)
                     .bind(from)
                     .bind(to)
                     .fetch_all::<GroupBucket>()

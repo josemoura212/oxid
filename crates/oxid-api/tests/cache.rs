@@ -10,6 +10,7 @@ use std::time::Duration;
 use oxid::{
     cache::{Cache, Cached},
     configuration::CacheSettings,
+    repo::NameTarget,
 };
 use redis::AsyncCommands;
 
@@ -46,7 +47,7 @@ async fn raw() -> redis::aio::MultiplexedConnection {
 
 async fn clear(code: &str) {
     let mut conn = raw().await;
-    let _: () = conn.del(format!("u2:{code}")).await.unwrap();
+    let _: () = conn.del(format!("u3:{code}")).await.unwrap();
 }
 
 #[tokio::test]
@@ -98,8 +99,8 @@ async fn positive_entries_never_expire_and_negative_ones_do() {
     cache.set_missing(negative).await;
 
     let mut conn = raw().await;
-    let positive_ttl: i64 = conn.ttl(format!("u2:{positive}")).await.unwrap();
-    let negative_ttl: i64 = conn.ttl(format!("u2:{negative}")).await.unwrap();
+    let positive_ttl: i64 = conn.ttl(format!("u3:{positive}")).await.unwrap();
+    let negative_ttl: i64 = conn.ttl(format!("u3:{negative}")).await.unwrap();
 
     assert_eq!(positive_ttl, -1, "positive entry must not expire");
     assert!(
@@ -183,6 +184,81 @@ async fn a_disabled_cache_stores_nothing_and_knows_nothing() {
 
     // And nothing reached Redis either.
     let mut conn = raw().await;
-    let stored: Option<String> = conn.get(format!("u2:{code}")).await.unwrap();
+    let stored: Option<String> = conn.get(format!("u3:{code}")).await.unwrap();
     assert_eq!(stored, None);
+}
+
+fn target(long_url: &str) -> NameTarget {
+    NameTarget {
+        code_id: 7,
+        long_url: long_url.to_owned(),
+    }
+}
+
+async fn clear_name(host: &str, alias: &str) {
+    let mut conn = raw().await;
+    let _: () = conn.del(format!("n1:{host}/{alias}")).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_name_reads_back_and_expires() {
+    let (host, alias) = ("cache.example", "expires");
+    clear_name(host, alias).await;
+
+    let cache = cache().await;
+    assert_eq!(cache.get_name(host, alias).await, None);
+
+    cache
+        .set_name(host, alias, &target("https://example.com/a"))
+        .await;
+
+    assert_eq!(
+        cache.get_name(host, alias).await,
+        Some(target("https://example.com/a"))
+    );
+    let mut conn = raw().await;
+    let ttl: i64 = conn.ttl(format!("n1:{host}/{alias}")).await.unwrap();
+    assert!(ttl > 0 && ttl <= 60, "a name must expire, got {ttl}");
+}
+
+#[tokio::test]
+async fn a_fill_never_replaces_an_edit() {
+    let (host, alias) = ("cache.example", "edited");
+    clear_name(host, alias).await;
+    let cache = cache().await;
+
+    cache
+        .set_name(host, alias, &target("https://example.com/new"))
+        .await;
+    cache
+        .fill_name(host, alias, &target("https://example.com/old"))
+        .await;
+
+    assert_eq!(
+        cache.get_name(host, alias).await,
+        Some(target("https://example.com/new"))
+    );
+
+    cache
+        .set_name(host, alias, &target("https://example.com/newer"))
+        .await;
+
+    assert_eq!(
+        cache.get_name(host, alias).await,
+        Some(target("https://example.com/newer"))
+    );
+}
+
+#[tokio::test]
+async fn a_forgotten_name_is_gone() {
+    let (host, alias) = ("cache.example", "forgotten");
+    clear_name(host, alias).await;
+    let cache = cache().await;
+
+    cache
+        .fill_name(host, alias, &target("https://example.com/a"))
+        .await;
+    cache.forget_name(host, alias).await;
+
+    assert_eq!(cache.get_name(host, alias).await, None);
 }

@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # New advisories land without any change to the code.
+  schedule:
+    - cron: "17 6 * * 1"
 
 permissions:
   contents: read
@@ -16,118 +19,111 @@ env:
   # affects our own crates, which is what we actually want to enforce.
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Actions are pinned by commit: a tag can be moved. The Rust version comes from
+# rust-toolchain.toml, so a new clippy lint arrives with a version bump and not
+# in the middle of an unrelated pull request.
 jobs:
-  lint:
-    name: fmt + clippy
+  changes:
+    name: what changed
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      api: ${{ steps.files.outputs.api }}
+      web: ${{ steps.files.outputs.web }}
+      extension: ${{ steps.files.outputs.extension }}
+      images: ${{ steps.files.outputs.images }}
+
     steps:
-      - uses: actions/checkout@v7
+      - id: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          # main runs everything: it writes the caches that pull requests read.
+          if [ -z "$PR" ]; then
+            printf '%s=true\n' api web extension images >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
-      - uses: dtolnay/rust-toolchain@stable
+          files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" \
+            --jq '.[] | .filename, (.previous_filename // empty)')
+          touches() { if grep -qE "^($1)" <<< "$files"; then echo true; else echo false; fi; }
+
+          ci='\.github/workflows/ci\.yml$'
+          rust="$ci|Cargo\.|\.cargo/|clippy\.toml$|rust-toolchain\.toml$|crates/oxid-shared/"
+          {
+            echo "api=$(touches "$rust|crates/oxid-api/|migrations/|\.sqlx/|configuration/")"
+            echo "web=$(touches "$rust|crates/oxid-web/")"
+            echo "extension=$(touches "$ci|extension/")"
+            echo "images=$(touches "$ci|Cargo\.|crates/[^/]+/Cargo\.toml$|crates/oxid-web/(index\.html|Trunk\.toml)$|configuration/|infra/(Dockerfile|nginx/)|\.dockerignore$")"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  fmt:
+    name: fmt
+    needs: changes
+    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          components: rustfmt, clippy
-          targets: wasm32-unknown-unknown
+          persist-credentials: false
+      - run: rustup toolchain install --profile minimal
+      - run: cargo fmt --all --check
 
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Format
-        run: cargo fmt --all --check
+  clippy-api:
+    name: clippy api
+    needs: changes
+    if: needs.changes.outputs.api == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # A run that ends in a lint has already compiled every dependency.
+          cache-on-failure: true
 
       # The committed .sqlx cache is what lets the macros compile without a
       # database. If it is stale, this fails — which is the point.
-      - name: Clippy (back end)
+      - run: cargo clippy --locked --workspace --exclude oxid-web --all-targets -- -D warnings
         env:
           SQLX_OFFLINE: "true"
-        run: cargo clippy --workspace --exclude oxid-web --all-targets -- -D warnings
+
+  clippy-web:
+    name: clippy web
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
 
       # The front end only type-checks on its own target: lints that exist solely
       # on wasm32 are invisible from the host.
-      - name: Clippy (front end)
-        run: cargo clippy -p oxid-web --target wasm32-unknown-unknown --all-targets -- -D warnings
+      - run: cargo clippy --locked -p oxid-web --target wasm32-unknown-unknown --all-targets -- -D warnings
 
-  extension:
-    name: extension
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "26"
-          cache: npm
-          cache-dependency-path: extension/package-lock.json
-
-      - run: npm ci
-        working-directory: extension
-
-      # Type check and build are one step on purpose: the build runs `tsc`, so a
-      # green build already means the types hold. Splitting them would run the
-      # compiler twice to learn the same thing.
-      - name: Build all three
-        working-directory: extension
-        run: npm run build
-
-      # The three differ only in their manifest, so the check that matters is
-      # that each one *has* a valid manifest declaring the right entry point —
-      # a build that silently produced two identical Chrome bundles would look
-      # fine until Firefox refused to load one.
-      - name: Every browser got its own manifest
-        working-directory: extension
-        run: |
-          node --input-type=module -e '
-            import { readFile } from "node:fs/promises";
-            const expected = {
-              chrome: (m) => m.background.service_worker === "background.js",
-              firefox: (m) => Array.isArray(m.background.scripts)
-                && m.browser_specific_settings?.gecko?.id,
-              safari: (m) => m.background.service_worker === "background.js",
-            };
-            for (const [browser, ok] of Object.entries(expected)) {
-              const manifest = JSON.parse(
-                await readFile(`dist/${browser}/manifest.json`, "utf8"),
-              );
-              if (manifest.manifest_version !== 3 || !ok(manifest)) {
-                throw new Error(`${browser}: manifest is not what it should be`);
-              }
-              console.log(`${browser}: ok`);
-            }
-          '
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: extension
-          path: extension/dist/
-          retention-days: 14
-
-  # Without this, the first build of a changed Dockerfile is the deploy itself.
-  images:
-    name: image ${{ matrix.name }}
-    runs-on: ubuntu-24.04-arm
-
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: api
-            dockerfile: infra/Dockerfile
-          - name: web
-            dockerfile: infra/Dockerfile.web
-
-    steps:
-      - uses: actions/checkout@v7
-      - uses: docker/setup-buildx-action@v4
-      - uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: ${{ matrix.dockerfile }}
-          cache-from: type=gha,scope=${{ matrix.name }}
-
-  test:
+  tests:
     name: tests
+    needs: changes
+    if: needs.changes.outputs.api == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     services:
       postgres:
@@ -194,7 +190,132 @@ jobs:
       OXID_TEST_CLICKHOUSE: 127.0.0.1:8123
 
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace --exclude oxid-web
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+      - run: cargo test --locked --workspace --exclude oxid-web
+
+  extension:
+    name: extension
+    needs: changes
+    if: needs.changes.outputs.extension == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
+          cache: npm
+          cache-dependency-path: extension/package-lock.json
+
+      - run: npm ci
+        working-directory: extension
+
+      # Type check and build are one step on purpose: the build runs `tsc`, so a
+      # green build already means the types hold. Splitting them would run the
+      # compiler twice to learn the same thing.
+      - name: Build all three
+        working-directory: extension
+        run: npm run build
+
+      # The three differ only in their manifest, so the check that matters is
+      # that each one *has* a valid manifest declaring the right entry point —
+      # a build that silently produced two identical Chrome bundles would look
+      # fine until Firefox refused to load one.
+      - name: Every browser got its own manifest
+        working-directory: extension
+        run: |
+          node --input-type=module -e '
+            import { readFile } from "node:fs/promises";
+            const expected = {
+              chrome: (m) => m.background.service_worker === "background.js",
+              firefox: (m) => Array.isArray(m.background.scripts)
+                && m.browser_specific_settings?.gecko?.id,
+              safari: (m) => m.background.service_worker === "background.js",
+            };
+            for (const [browser, ok] of Object.entries(expected)) {
+              const manifest = JSON.parse(
+                await readFile(`dist/${browser}/manifest.json`, "utf8"),
+              );
+              if (manifest.manifest_version !== 3 || !ok(manifest)) {
+                throw new Error(`${browser}: manifest is not what it should be`);
+              }
+              console.log(`${browser}: ok`);
+            }
+          '
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: extension
+          path: extension/dist/
+          retention-days: 14
+
+  # Without this, the first build of a changed Dockerfile is the deploy itself.
+  # A change to the source alone does not come through here: clippy and the tests
+  # already compile it, and the release build is the slowest one there is.
+  images:
+    name: image ${{ matrix.name }}
+    needs: changes
+    if: needs.changes.outputs.images == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: api
+            dockerfile: infra/Dockerfile
+          - name: web
+            dockerfile: infra/Dockerfile.web
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+
+  # Left out of `passed` on purpose: an advisory published today would block a
+  # pull request that has nothing to do with it.
+  deny:
+    name: cargo deny
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check advisories licenses sources
+
+  # The only check the branch ruleset requires. The jobs above are skipped when
+  # nothing they cover changed, and a skipped matrix never reports the names the
+  # ruleset would be waiting for.
+  passed:
+    name: ci passed
+    needs: [changes, fmt, clippy-api, clippy-web, tests, extension, images]
+    # `always()` and not `!cancelled()`: GitHub counts a skipped required check as
+    # a pass, so a cancelled run would open the merge.
+    if: always() && github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          if grep -qE 'failure|cancelled' <<< "$RESULTS"; then exit 1; fi

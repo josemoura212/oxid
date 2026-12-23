@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT u.long_url, (sc.owner_id IS NOT NULL) AS \"owned!\"\n        FROM short_codes sc\n        JOIN urls u ON u.id = sc.url_id\n        WHERE sc.id = $1\n        ",
+  "query": "\n        SELECT u.long_url, (sc.owner_id IS NOT NULL) AS \"owned!\"\n        FROM short_codes sc\n        JOIN urls u ON u.id = sc.url_id\n        WHERE sc.id = $1 AND sc.domain_id IS NULL\n        ",
   "describe": {
     "columns": [
       {
@@ -31,5 +31,5 @@
       null
     ]
   },
-  "hash": "dd0d4b0c7be6f7b3730dc1e718d1bc665cda693b726c24a429403f3f1771f7c6"
+  "hash": "cf147aa793427d9e8f7f2def16d882ca8a576dfcf0679d3f8cec477dd5d69cc3"
 }

@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE domains\n        SET verified_at = COALESCE(verified_at, now())\n        WHERE id = $1\n        RETURNING verified_at AS \"verified_at!\"\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "verified_at!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "domains",
+            "name": "verified_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "0f75375c83f55f258bd7973a6c85e9fa83c253d388f41e68fc411898ffa42ef2"
+}

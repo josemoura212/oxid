@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT sc.id AS \"code_id?\", u.long_url AS \"long_url?\"\n        FROM domains d\n        LEFT JOIN short_codes sc ON sc.domain_id = d.id AND sc.alias = $2\n        LEFT JOIN urls u ON u.id = sc.url_id\n        WHERE d.host = $1 AND d.verified_at IS NOT NULL\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "code_id?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "short_codes",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "long_url?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "urls",
+            "name": "long_url"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "4801b04ea90d47dab06e62e1f8d68a2e25ba8790fc2b80da5a440ba1acc238a4"
+}

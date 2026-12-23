@@ -1,0 +1,90 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE short_codes sc\n        SET url_id = u.id,\n            url_changed_at = CASE WHEN sc.url_id = u.id THEN sc.url_changed_at ELSE now() END\n        FROM domains d, urls u\n        WHERE sc.id = $1 AND sc.owner_id = $2 AND d.id = sc.domain_id AND u.id = $3\n          AND d.verified_at IS NOT NULL\n        RETURNING sc.id AS code_id, u.long_url, sc.created_at,\n                  d.host AS \"host?\", sc.alias, sc.url_changed_at\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "code_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "short_codes",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "long_url",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "urls",
+            "name": "long_url"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "short_codes",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "host?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "domains",
+            "name": "host"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "alias",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "short_codes",
+            "name": "alias"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "url_changed_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "short_codes",
+            "name": "url_changed_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "cb24fe6ec8fae42037efc669ce1789409ad9fa264d1eab31eed532dcde96210b"
+}

@@ -120,5 +120,6 @@ talks to the API on the node's loopback:
 
 `<ssh host>` is how your own ssh reaches the node as root. The script creates an account
 with no shell, installs a key that can open that one forward, checks that the API answers
-through it, and stores the key in the `production` environment on GitHub. Running it
-again replaces the key.
+through it, and stores the key in the `production` environment on GitHub. It stops
+if that environment answers to any branch other than `main`. Running it again replaces
+the key.

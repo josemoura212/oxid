@@ -13,6 +13,16 @@ NODE="${1:?usage: mint-deploy-key.sh <ssh host>}"
 ACCOUNT=oxid-deploy
 ENVIRONMENT=production
 
+# The key goes to the environment, and a workflow edited on any branch this
+# environment answers to can read it. Checked and never changed from here: writing
+# the policy would also reset the reviewers and the wait timer.
+policy=$(gh api "repos/{owner}/{repo}/environments/$ENVIRONMENT/deployment-branch-policies" \
+  --jq '.branch_policies[] | "\(.type) \(.name)"')
+if [ "$policy" != "branch main" ]; then
+  echo "Limit the $ENVIRONMENT environment to the main branch (Settings > Environments), then try again." >&2
+  exit 1
+fi
+
 workdir=$(mktemp -d)
 trap 'rm -rf "$workdir"' EXIT
 
@@ -45,6 +55,17 @@ printf '%s %s\n' "$options" "$(<"$workdir/key.pub")" | ssh "$NODE" "
   install -d -m 755 /home/$ACCOUNT /home/$ACCOUNT/.ssh
   cat >/home/$ACCOUNT/.ssh/authorized_keys
   chmod 644 /home/$ACCOUNT/.ssh/authorized_keys
+
+  # \`permitopen\` only covers TCP: a forward to a Unix socket has to be refused by
+  # sshd itself. Reloaded only when the whole configuration still parses.
+  conf=/etc/ssh/sshd_config.d/60-$ACCOUNT.conf
+  printf 'Match User %s\n  AllowStreamLocalForwarding no\n' $ACCOUNT >\$conf
+  if ! /usr/sbin/sshd -t; then rm -f \$conf; exit 1; fi
+  if ! /usr/sbin/sshd -T -C user=$ACCOUNT,host=localhost,addr=127.0.0.1 | grep -x 'allowstreamlocalforwarding no' >/dev/null; then
+    echo 'sshd does not read /etc/ssh/sshd_config.d on this node.' >&2
+    exit 1
+  fi
+  systemctl reload ssh 2>/dev/null || systemctl reload sshd
 "
 
 # Proves the way in works before the workflow depends on it. Any HTTP status will
@@ -61,15 +82,6 @@ if [ "$status" = 000 ]; then
   exit 1
 fi
 
-# In the environment and not in the repository, and the environment only answers
-# to main: a workflow edited on any other branch cannot read these.
-environment="repos/{owner}/{repo}/environments/$ENVIRONMENT"
-gh api -X PUT "$environment" --silent --input - \
-  <<<'{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}'
-branches=$(gh api "$environment/deployment-branch-policies" --jq '.branch_policies[].name')
-if ! grep -qx main <<<"$branches"; then
-  gh api -X POST "$environment/deployment-branch-policies" --silent -f name=main
-fi
 gh secret set DEPLOY_SSH_KEY --env "$ENVIRONMENT" <"$workdir/key"
 gh secret set DEPLOY_SSH_KNOWN_HOSTS --env "$ENVIRONMENT" <"$workdir/known_hosts"
 gh secret set DEPLOY_SSH_TARGET --env "$ENVIRONMENT" --body "$target"

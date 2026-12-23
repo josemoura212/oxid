@@ -8,10 +8,9 @@
 //! data, another profile, or another device; stage 11 is what makes the list
 //! follow an account instead of a browser.
 
-use gloo_storage::{LocalStorage, Storage, errors::StorageError};
 use leptos::logging;
 use oxid_shared::ShortenResponse;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 /// Versioned on purpose: a future shape change reads a different key instead of
 /// deserializing old entries into a struct that no longer matches.
@@ -46,17 +45,46 @@ impl SavedLink {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum StorageError {
+    #[error("this browser blocks site data")]
+    Blocked,
+    #[error("the browser refused the write: {0}")]
+    Refused(String),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+}
+
+/// `web_sys` and not `gloo_storage`, which panics where the browser blocks site data.
+/// A panic while the app mounts leaves the page blank.
+fn open() -> Result<web_sys::Storage, StorageError> {
+    web_sys::window()
+        .and_then(|window| window.local_storage().ok().flatten())
+        .ok_or(StorageError::Blocked)
+}
+
+pub fn read<T: DeserializeOwned>(key: &str) -> Result<Option<T>, StorageError> {
+    let stored = open()?.get_item(key).ok().flatten();
+    Ok(stored.map(|json| serde_json::from_str(&json)).transpose()?)
+}
+
+pub fn write<T: Serialize + ?Sized>(key: &str, value: &T) -> Result<(), StorageError> {
+    let json = serde_json::to_string(value)?;
+    open()?
+        .set_item(key, &json)
+        .map_err(|error| StorageError::Refused(format!("{error:?}")))
+}
+
 /// Reads the list, treating anything unreadable as empty.
 ///
 /// A corrupt entry must not stop the page from loading, and the next write
 /// fixes it. The reason is still logged — silence here would hide a
 /// serialization bug behind "the list is empty".
 pub fn load() -> Vec<SavedLink> {
-    match LocalStorage::get::<Vec<SavedLink>>(KEY) {
-        Ok(links) => links,
-        Err(StorageError::KeyNotFound(_)) => Vec::new(),
+    match read(KEY) {
+        Ok(links) => links.unwrap_or_default(),
         Err(error) => {
-            logging::warn!("discarding unreadable saved links: {error}");
+            logging::warn!("starting with no saved links: {error}");
             Vec::new()
         }
     }
@@ -68,7 +96,7 @@ pub fn load() -> Vec<SavedLink> {
 /// reject writes — so the caller decides what to tell the person. Losing the
 /// list silently is the one outcome this feature exists to prevent.
 pub fn save(links: &[SavedLink]) -> Result<(), StorageError> {
-    LocalStorage::set(KEY, links)
+    write(KEY, links)
 }
 
 /// Puts a link at the top, and never twice.

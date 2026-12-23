@@ -1,10 +1,9 @@
 //! Two locales, one catalogue, no dependency. `leptos_i18n` pays off once real
 //! plural rules or date formatting show up.
 
-use gloo_storage::{LocalStorage, Storage};
 use leptos::logging;
 
-use crate::api::Failure;
+use crate::{api::Failure, storage};
 
 /// Separate from the saved-links key, and versioned for the same reason.
 const KEY: &str = "oxid.locale.v1";
@@ -28,8 +27,9 @@ impl Locale {
     }
 
     fn stored() -> Option<Self> {
-        LocalStorage::get::<String>(KEY)
+        storage::read::<String>(KEY)
             .ok()
+            .flatten()
             .and_then(|tag| Self::from_tag(&tag))
     }
 
@@ -66,7 +66,7 @@ impl Locale {
     }
 
     pub fn remember(self) {
-        if let Err(error) = LocalStorage::set(KEY, self.tag()) {
+        if let Err(error) = storage::write(KEY, self.tag()) {
             // Not worth interrupting anyone over: the page still shows the
             // chosen language, it just will not remember it next time.
             logging::warn!("could not store the language preference: {error}");

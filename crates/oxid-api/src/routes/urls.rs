@@ -67,7 +67,7 @@ fn window(days: i64) -> DateRange {
     DateRange { from, to }
 }
 
-fn day_start(ts: i64) -> i64 {
+const fn day_start(ts: i64) -> i64 {
     ts.saturating_sub(ts.rem_euclid(DAY_SECONDS))
 }
 

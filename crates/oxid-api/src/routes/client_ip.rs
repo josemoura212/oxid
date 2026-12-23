@@ -31,7 +31,7 @@ pub(super) fn forwarded_ip(headers: &HeaderMap, hops: NonZeroUsize) -> Option<Ip
 
 /// One IPv6 subscriber holds a whole /64, so a bucket per address would be a
 /// fresh budget on every request.
-fn bucket(ip: IpAddr) -> IpAddr {
+const fn bucket(ip: IpAddr) -> IpAddr {
     match ip.to_canonical() {
         IpAddr::V6(v6) => {
             let [a, b, c, d, ..] = v6.segments();

@@ -281,7 +281,7 @@ async fn await_clicks(sink: &ClickSink, code_id: i64, range: DateRange, expected
     // because the arithmetic lint is denied in tests too, and `Instant` addition
     // can overflow in principle.
     let started = std::time::Instant::now();
-    let budget = std::time::Duration::from_secs(20);
+    let budget = Duration::from_secs(20);
 
     loop {
         let summary = sink.summary(&[code_id], range).await.unwrap();
@@ -290,7 +290,7 @@ async fn await_clicks(sink: &ClickSink, code_id: i64, range: DateRange, expected
             return summary;
         }
 
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 

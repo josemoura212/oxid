@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO users (email, password_hash, email_verified_at)\n         VALUES ($1::text::citext, $2, now())",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d7b7d94766713f0997cbfcd9379426d83d728679ac0103031552de29dc765bf6"
+}

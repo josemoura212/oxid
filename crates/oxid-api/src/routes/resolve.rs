@@ -135,9 +135,7 @@ fn visitor_hash(headers: &HeaderMap, proxy_hops: NonZeroUsize) -> u64 {
     // Behind the CDN this is right only while Traefik trusts Cloudflare's ranges:
     // without that the CDN's entry is lost and what is left is a per-request edge
     // address, which counts one visitor per click. See `docs/infra/cluster.md`.
-    let ip = forwarded_ip(headers, proxy_hops)
-        .map(|ip| ip.to_string())
-        .unwrap_or_default();
+    let ip = forwarded_ip(headers, proxy_hops).map_or_default(|ip| ip.to_string());
     let user_agent = user_agent(headers);
     let day = Utc::now().format("%Y-%m-%d").to_string();
 
